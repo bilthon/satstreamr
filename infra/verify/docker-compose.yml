@@ -1,0 +1,99 @@
+name: satstreamr-verify
+
+services:
+  bitcoind:
+    image: lncm/bitcoind:v27.0
+    container_name: satstreamr-verify-bitcoind
+    command:
+      - -regtest
+      - -server
+      - -rpcuser=regtest
+      - -rpcpassword=regtest
+      - -rpcallowip=0.0.0.0/0
+      - -rpcbind=0.0.0.0
+      - -zmqpubrawblock=tcp://0.0.0.0:28332
+      - -zmqpubrawtx=tcp://0.0.0.0:28333
+      - -fallbackfee=0.0002
+    ports:
+      - "127.0.0.1:18446:18443"
+    volumes:
+      - bitcoind_data:/data/.bitcoin
+
+  lnd-mint:
+    image: lightninglabs/lnd:v0.18.5-beta
+    container_name: satstreamr-verify-lnd-mint
+    command:
+      - --bitcoin.active
+      - --bitcoin.regtest
+      - --bitcoin.node=bitcoind
+      - --bitcoind.rpchost=bitcoind
+      - --bitcoind.rpcuser=regtest
+      - --bitcoind.rpcpass=regtest
+      - --bitcoind.zmqpubrawblock=tcp://bitcoind:28332
+      - --bitcoind.zmqpubrawtx=tcp://bitcoind:28333
+      - --wallet-unlock-password-file=/root/.lnd/password.txt
+      - --wallet-unlock-allow-create
+      - --rpclisten=0.0.0.0:10009
+      - --restlisten=0.0.0.0:8080
+      - --tlsextraip=127.0.0.1
+      - --tlsextradomain=lnd-mint
+    ports:
+      - "127.0.0.1:18081:8080"
+    volumes:
+      - lnd_mint_data:/root/.lnd
+      - ./state/password.txt:/root/.lnd/password.txt
+    depends_on:
+      - bitcoind
+
+  lnd-customer:
+    image: lightninglabs/lnd:v0.18.5-beta
+    container_name: satstreamr-verify-lnd-customer
+    command:
+      - --bitcoin.active
+      - --bitcoin.regtest
+      - --bitcoin.node=bitcoind
+      - --bitcoind.rpchost=bitcoind
+      - --bitcoind.rpcuser=regtest
+      - --bitcoind.rpcpass=regtest
+      - --bitcoind.zmqpubrawblock=tcp://bitcoind:28332
+      - --bitcoind.zmqpubrawtx=tcp://bitcoind:28333
+      - --wallet-unlock-password-file=/root/.lnd/password.txt
+      - --wallet-unlock-allow-create
+      - --rpclisten=0.0.0.0:10009
+      - --restlisten=0.0.0.0:8080
+      - --tlsextradomain=lnd-customer
+    ports:
+      - "127.0.0.1:18082:8080"
+    volumes:
+      - lnd_customer_data:/root/.lnd
+      - ./state/password.txt:/root/.lnd/password.txt
+    depends_on:
+      - bitcoind
+
+  mint:
+    build:
+      context: ..
+      dockerfile: verify/Dockerfile.mint
+    image: satstreamr-verify-mint
+    container_name: satstreamr-verify-mint
+    env_file:
+      - ./state/mint.env
+    ports:
+      - "127.0.0.1:13338:3338"
+    volumes:
+      - ./state/creds:/creds:ro
+      - mint_data:/cashu
+    depends_on:
+      - lnd-mint
+
+  signaling:
+    image: satstreamr-verify-signaling
+    container_name: satstreamr-verify-signaling
+    ports:
+      - "127.0.0.1:18080:8080"
+
+volumes:
+  bitcoind_data:
+  lnd_mint_data:
+  lnd_customer_data:
+  mint_data:

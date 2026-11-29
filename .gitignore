@@ -4,6 +4,8 @@ infra/.env.polar
 # Coturn shared secret — never commit
 infra/coturn.env
 infra/lnd-mint-creds/
+infra/verify/state/
+.verify-evidence/
 
 # Nutshell Cashu mint — secrets and generated data
 infra/nutshell.env
