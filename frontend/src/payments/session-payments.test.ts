@@ -12,7 +12,11 @@ vi.mock('@cashu/cashu-ts', () => ({
   CashuWallet: class {
     keysets = [{ active: true, unit: 'sat', id: 'key' }];
     loadMint = async () => {};
-    getKeys = async () => ({});
+    getKeys = async () => ({
+      id: 'key',
+      unit: 'sat',
+      keys: Object.fromEntries([1, 2, 4, 8, 16, 32, 64].map((amount) => [amount, 'pub'])),
+    });
     getFeesForProofs = () => 1;
     swap = sdk.swap;
     checkProofsStates = sdk.states;
@@ -26,6 +30,7 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
   });
   sdk.decode.mockReset().mockReturnValue({ proofs: [proof(10)] });
   sdk.states.mockReset().mockResolvedValue([{ state: 'UNSPENT' }]);
@@ -61,9 +66,19 @@ describe('session sender', () => {
     vi.useFakeTimers();
     const sender = createCashuSender();
     setProofs([proof(21)]);
-    sdk.swap.mockResolvedValue({ keep: [], send: [proof(10), { ...proof(10), secret: 'second' }] });
+    sdk.swap.mockResolvedValue({
+      keep: [],
+      send: [
+        { ...proof(8), secret: 'g1a' },
+        { ...proof(2), secret: 'g1b' },
+        { ...proof(8), secret: 'g2a' },
+        { ...proof(2), secret: 'g2b' },
+      ],
+    });
     expect(await sender.prepare(10)).toBe(2);
-    expect(sdk.swap).toHaveBeenCalledWith(20, [proof(21)], { outputAmounts: { sendAmounts: [10, 10] } });
+    expect(sdk.swap).toHaveBeenCalledWith(20, [proof(21)], {
+      outputAmounts: { sendAmounts: [8, 2, 8, 2] },
+    });
     let incoming: (message: DataChannelMessage) => void = () => {};
     const sent = vi.fn();
     const paid = vi.fn();

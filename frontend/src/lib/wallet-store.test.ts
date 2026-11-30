@@ -61,6 +61,9 @@ import {
   spendProofs,
   getBalance,
   onBalanceChange,
+  setChunkPlan,
+  getChunkPlan,
+  takeChunk,
 } from './wallet-store.js';
 import type { Proof } from '@cashu/cashu-ts';
 
@@ -196,6 +199,32 @@ describe('spendProofs', () => {
       // expected
     }
     expect(getBalance()).toBe(1);
+  });
+});
+
+describe('prepared payments', () => {
+  it('returns one group and leaves the rest of the balance', () => {
+    const four = makeProof(4, 'four');
+    const one = makeProof(1, 'one');
+    const change = makeProof(2, 'change');
+    setProofs([four, one, change]);
+    setChunkPlan(5, [[four, one]]);
+
+    expect(takeChunk(5)).toEqual([four, one]);
+    expect(getBalance()).toBe(2);
+    expect(getChunkPlan()).toEqual({ amount: 0, groups: [] });
+  });
+
+  it('drops a group whose proofs were replaced', () => {
+    const four = makeProof(4, 'four');
+    const one = makeProof(1, 'one');
+    setProofs([four, one]);
+    setChunkPlan(5, [[four, one]]);
+    setProofs([four]);
+
+    expect(getChunkPlan()).toEqual({ amount: 0, groups: [] });
+    expect(() => takeChunk(5)).toThrow(/No prepared payment of 5 sats/);
+    expect(getBalance()).toBe(4);
   });
 });
 

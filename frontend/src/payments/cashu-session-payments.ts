@@ -1,6 +1,6 @@
 import { getDecodedToken, getEncodedToken } from '@cashu/cashu-ts';
 import { buildWallet, checkTokenState, claimProofs, getMeltQuote, meltSpendLimit, meltTokens, preSplitProofs } from '../lib/cashu-wallet.js';
-import { addProofs, getBalance, getProofs, onBalanceChange, setProofs, spendProofs } from '../lib/wallet-store.js';
+import { addProofs, getBalance, getProofs, onBalanceChange, setProofs, takeChunk } from '../lib/wallet-store.js';
 import { getMintUrl } from '../lib/config.js';
 import { PaymentScheduler } from '../lib/payment-scheduler.js';
 import type { ReceiptCallbacks, SessionReceiver, SessionSender, SessionWallet } from './session-payments.js';
@@ -16,7 +16,7 @@ export function createCashuSender(): SessionSender {
     createSession: (transport, options) => new PaymentScheduler(transport, {
       getBalance,
       preparePayment: amount => {
-        const proofs = spendProofs(amount);
+        const proofs = takeChunk(amount);
         return getEncodedToken({ mint: mintUrl, proofs, unit: 'sat' });
       },
     }, options),
