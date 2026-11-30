@@ -21,7 +21,7 @@
 import { CashuMint, CashuWallet } from '@cashu/cashu-ts';
 import type { Proof, MintKeys } from '../types/cashu.js';
 import { getMintUrl } from './config.js';
-import { spendProofs, addProofs, getProofs } from './wallet-store.js';
+import { addProofs, clearChunkPlan, getChunkPlan, getProofs, removeProofs, setChunkPlan } from './wallet-store.js';
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -63,65 +63,172 @@ export async function buildWallet(): Promise<{
 // Public API
 // ---------------------------------------------------------------------------
 
+/** Nutshell rejects swap arrays longer than 1000. Stay under that for inputs and outputs. */
+const SWAP_PROOF_LIMIT = 900;
+
+function proofSum(proofs: Proof[]): number {
+  return proofs.reduce((sum, proof) => sum + proof.amount, 0);
+}
+
+/** Largest-first split into amounts the active keyset can sign. */
+function decomposeAmount(amount: number, denominations: number[]): number[] {
+  const denoms = [...denominations].filter((denom) => denom > 0).sort((a, b) => b - a);
+  const parts: number[] = [];
+  let rest = amount;
+  for (const denom of denoms) {
+    while (rest >= denom) {
+      parts.push(denom);
+      rest -= denom;
+    }
+  }
+  if (rest !== 0) {
+    throw new Error(`Cannot split ${amount} sats with the mint keyset`);
+  }
+  return parts;
+}
+
 /**
- * Pre-splits wallet proofs into exact `chunkSats`-denominated proofs.
+ * Walks `send` in order. A full slice that sums to the rate is one payment.
+ * A short tail is change, not a failed payment.
+ */
+function sliceGroups(send: Proof[], parts: number[], chunkSats: number): { ready: Proof[][]; change: Proof[] } {
+  const ready: Proof[][] = [];
+  const change: Proof[] = [];
+  for (let index = 0; index < send.length; index += parts.length) {
+    const slice = send.slice(index, index + parts.length);
+    if (slice.length < parts.length) {
+      change.push(...slice);
+      break;
+    }
+    const total = proofSum(slice);
+    if (total !== chunkSats) {
+      throw new Error(`Payment group summed to ${total} sats, expected ${chunkSats}`);
+    }
+    ready.push(slice);
+  }
+  return { ready, change };
+}
+
+function pickBatch(
+  loose: Proof[],
+  chunkSats: number,
+  maxChunks: number,
+  feeOf: (proofs: Proof[]) => number,
+): { inputs: Proof[]; chunks: number } | null {
+  const sorted = [...loose].sort((a, b) => b.amount - a.amount).slice(0, SWAP_PROOF_LIMIT);
+  const inputs: Proof[] = [];
+  let best: { inputs: Proof[]; chunks: number } | null = null;
+  for (const proof of sorted) {
+    inputs.push(proof);
+    const chunks = Math.min(maxChunks, Math.floor((proofSum(inputs) - feeOf(inputs)) / chunkSats));
+    if (chunks < 1) continue;
+    if (best !== null && chunks <= best.chunks) break;
+    best = { inputs: [...inputs], chunks };
+    if (chunks >= maxChunks) break;
+  }
+  return best;
+}
+
+/**
+ * Prepares synchronous per-tick payments for `chunkSats`.
  *
- * Executes a single NUT-03 swap with `outputAmounts.sendAmounts` set to an
- * array of `numChunks` entries each equal to `chunkSats`. This ensures every
- * per-tick payment is a synchronous proof selection with no HTTP call.
+ * Each payment is a group of keyset amounts that sums to the rate (5 is 4+1).
+ * The swap asks only for complete groups. Leftover sats come back as change
+ * and stay loose in the wallet. A later tick sends one whole group.
  *
- * The viewer pays no redemption fee — the tutor bears the fee when claiming.
- *
- * @param chunkSats    The exact denomination each payment chunk should be.
- * @param totalBudget  The total wallet balance available for the session.
- * @returns The number of payment chunks created.
+ * @param chunkSats    The amount each payment must sum to.
+ * @param totalBudget  The wallet balance available for the session.
+ * @returns The number of payments ready.
  */
 export async function preSplitProofs(
   chunkSats: number,
   totalBudget: number
 ): Promise<number> {
-  const { wallet } = await buildWallet();
+  const { wallet, mintKeys } = await buildWallet();
+  const available = getProofs();
+  const stored = getChunkPlan();
+  let groups = stored.amount === chunkSats ? stored.groups : [];
+  if (stored.groups.length > 0 && stored.amount !== chunkSats) clearChunkPlan();
 
-  // Probe the fee by estimating against all available proofs.
-  // wallet.getFeesForProofs() is a pure local calculation — no network call.
-  const allProofs = getProofs();
-  const probeFee = wallet.getFeesForProofs(allProofs);
+  // Fee was already paid for proofs sitting in a group. Only an empty plan
+  // has to clear the fee before the first swap.
+  if (groups.length === 0) {
+    const probeFee = wallet.getFeesForProofs(available);
+    if (totalBudget - probeFee < chunkSats) {
+      throw new Error(
+        `Insufficient balance after fees: ${totalBudget} sats available, ` +
+        `${probeFee} sat fee, need at least ${chunkSats} sats`
+      );
+    }
+  }
 
-  // Subtract the fee headroom before calculating how many chunks fit.
-  const spendable = totalBudget - probeFee;
-  if (spendable < chunkSats) {
+  const denominations = Object.keys(mintKeys.keys).map(Number);
+  const parts = decomposeAmount(chunkSats, denominations);
+
+  const reserved = new Set(groups.flat().map((proof) => proof.secret));
+  let loose = available.filter((proof) => !reserved.has(proof.secret));
+
+  // A power-of-two rate is already one proof. Keep those and swap only the rest.
+  if (parts.length === 1) {
+    const ready: Proof[][] = [];
+    const rest: Proof[] = [];
+    for (const proof of loose) {
+      if (proof.amount === chunkSats) ready.push([proof]);
+      else rest.push(proof);
+    }
+    if (ready.length > 0) {
+      groups = [...groups, ...ready];
+      loose = rest;
+      setChunkPlan(chunkSats, groups);
+    }
+  }
+
+  const maxChunks = Math.max(1, Math.floor(SWAP_PROOF_LIMIT / parts.length));
+  while (loose.length > 0) {
+    const batch = pickBatch(loose, chunkSats, maxChunks, (proofs) => wallet.getFeesForProofs(proofs));
+    if (batch === null) break;
+
+    const spent = new Set(batch.inputs.map((proof) => proof.secret));
+    loose = loose.filter((proof) => !spent.has(proof.secret));
+    const inputs = removeProofs(batch.inputs.map((proof) => proof.secret));
+    const sendAmounts = Array.from({ length: batch.chunks }, () => parts).flat();
+
+    let result: { send: Proof[]; keep: Proof[] };
+    try {
+      result = await wallet.swap(batch.chunks * chunkSats, inputs, {
+        outputAmounts: { sendAmounts },
+      });
+    } catch (err) {
+      addProofs(inputs);
+      throw err;
+    }
+
+    let ready: Proof[][];
+    let change: Proof[];
+    try {
+      ({ ready, change } = sliceGroups(result.send, parts, chunkSats));
+    } catch (err) {
+      addProofs([...result.send, ...result.keep]);
+      throw err;
+    }
+
+    const kept = [...change, ...result.keep];
+    if (ready.length > 0) addProofs(ready.flat());
+    if (kept.length > 0) addProofs(kept);
+    groups = [...groups, ...ready];
+    setChunkPlan(chunkSats, groups);
+    loose = [...loose, ...kept];
+    if (ready.length === 0) break;
+  }
+
+  if (groups.length === 0) {
+    const fee = wallet.getFeesForProofs(getProofs());
     throw new Error(
       `Insufficient balance after fees: ${totalBudget} sats available, ` +
-      `${probeFee} sat fee, need at least ${chunkSats} sats`
+      `${fee} sat fee, need at least ${chunkSats} sats`
     );
   }
-
-  const numChunks = Math.floor(spendable / chunkSats);
-  const totalAmount = numChunks * chunkSats;
-
-  // Check if we already have enough exact-denomination proofs.
-  const exactMatch = allProofs.filter((p) => p.amount === chunkSats);
-  if (exactMatch.length >= numChunks) {
-    return numChunks; // Already pre-split, skip the swap.
-  }
-
-  // Select inputs. The fee was already subtracted from numChunks so
-  // totalAmount + probeFee should fit within totalBudget.
-  const inputProofs = spendProofs(totalAmount + probeFee);
-
-  try {
-    const result = await wallet.swap(totalAmount, inputProofs, {
-      outputAmounts: {
-        sendAmounts: Array(numChunks).fill(chunkSats) as number[],
-      },
-    });
-    addProofs(result.send);
-    if (result.keep.length > 0) addProofs(result.keep);
-    return numChunks;
-  } catch (err) {
-    addProofs(inputProofs); // rollback
-    throw err;
-  }
+  return groups.length;
 }
 
 /**
