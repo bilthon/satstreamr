@@ -49,8 +49,8 @@ PY
 fi
 
 for _ in $(seq 1 30); do
-  if curl -kfsS https://producer.localhost:5174/ >/dev/null \
-    && curl -kfsS https://consumer.localhost:5174/ >/dev/null; then
+  if curl -kfsS https://producer.localhost:5174/ >/dev/null 2>&1 \
+    && curl -kfsS https://consumer.localhost:5174/ >/dev/null 2>&1; then
     echo "VERIFY_FRONTEND producer=https://producer.localhost:5174/ consumer=https://consumer.localhost:5174/"
     exit 0
   fi
