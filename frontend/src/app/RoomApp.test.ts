@@ -60,7 +60,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
     onDisconnecting: (fn: () => void) => { disconnecting = fn; },
     onDisconnect: (fn: () => void) => { disconnected = fn; },
     onReconnected: (fn: () => void) => { reconnected = fn; },
-    setSessionId: vi.fn(), send, disconnect: vi.fn(),
+    setSessionId: vi.fn(), setPeerId: vi.fn(), getPeerId: vi.fn(), send, disconnect: vi.fn(),
   };
   const peers: Array<{
     onIceCandidate: ReturnType<typeof vi.fn>;
@@ -169,7 +169,7 @@ async function input(id: string, value: string): Promise<void> {
   await flush();
 }
 const created: SignalingMessage = {
-  type: 'session_created', sessionId: 'demo', mintUrl: 'https://mint.test', rateSatsPerInterval: 2, intervalSeconds: 10,
+  type: 'session_created', sessionId: 'demo', peerId: 'slot-1', mintUrl: 'https://mint.test', rateSatsPerInterval: 2, intervalSeconds: 10,
 };
 async function acceptViewer(h: ReturnType<typeof harness>): Promise<void> {
   h.connect();
@@ -315,10 +315,10 @@ it('waits for signaling if Start is clicked early and supports rate info toggle'
 
 it('rejoins saved tutor sessions and handles a stale-session error without inventing new counters', async () => {
   vi.useFakeTimers();
-  saveSession({ sessionId: 'saved', peerId: '', role: 'tutor', chunkCount: 7, totalSatsPaid: 14 });
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', role: 'tutor', chunkCount: 7, totalSatsPaid: 14 });
   const h = harness();
   h.connect();
-  expect(h.send).toHaveBeenCalledWith({ type: 'rejoin_session', sessionId: 'saved' });
+  expect(h.send).toHaveBeenCalledWith({ type: 'rejoin_session', sessionId: 'saved', peerId: 'tutor-slot' });
   h.message({ type: 'error', code: 'SESSION_NOT_FOUND', message: 'gone' });
   await flush();
   expect(loadSession()).toBeNull();
@@ -328,10 +328,10 @@ it('rejoins saved tutor sessions and handles a stale-session error without inven
 });
 
 it('reacquires tutor media and renegotiates after session_rejoined', async () => {
-  saveSession({ sessionId: 'saved', peerId: '', role: 'tutor', chunkCount: 0, totalSatsPaid: 0 });
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', role: 'tutor', chunkCount: 0, totalSatsPaid: 0 });
   const h = harness();
   h.connect();
-  h.message({ type: 'session_rejoined', sessionId: 'saved', bufferedCount: 0 });
+  h.message({ type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', bufferedCount: 0 });
   await flush();
   expect(h.peer.initMedia).toHaveBeenCalledOnce();
   expect(h.peer.createOffer).toHaveBeenCalledWith(h.stream);

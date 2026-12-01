@@ -17,6 +17,7 @@ export function useViewer(room: RoomContext): RoomActions {
   let invitedInterval: number | null = null;
   let invitedMint: string | null = null;
   let confirmationShown = false;
+  let assignedPeerId = '';
   let localStream: MediaStream | null = null;
   let dataChannel: DataChannel | null = null;
   let scheduler: SendingSession | null = null;
@@ -312,7 +313,7 @@ export function useViewer(room: RoomContext): RoomActions {
       const same = existing !== null && existing.sessionId === sessionId;
       saveSession({
         sessionId,
-        peerId: same ? existing.peerId ?? '' : '',
+        peerId: assignedPeerId,
         role: 'viewer',
         chunkCount: same ? existing.chunkCount ?? 0 : 0,
         totalSatsPaid: same ? existing.totalSatsPaid ?? 0 : 0,
@@ -341,6 +342,11 @@ export function useViewer(room: RoomContext): RoomActions {
     if (!active()) return;
     switch (message.type) {
       case 'session_created':
+        // The slot id is authoritative and persisted, even if consent (and the save)
+        // raced ahead of this message on an invite-preview accept.
+        assignedPeerId = message.peerId;
+        client.setPeerId(message.peerId);
+        updateSession({ peerId: message.peerId });
         if (message.iceServers && message.iceServers.length > 0) peer.useIceServers(message.iceServers);
         try {
           services.validateMint(message.mintUrl);

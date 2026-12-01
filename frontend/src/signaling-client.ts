@@ -39,8 +39,8 @@ export class SignalingClient {
     ws.addEventListener('open', () => {
       console.log('[signaling] connected');
       if (this.isReconnecting && this.sessionId !== null) {
-        // Rejoin existing session after reconnect
-        this.sendRaw({ type: 'rejoin_session', sessionId: this.sessionId });
+        // Rejoin the same slot after reconnect, using the stored stable peerId.
+        this.sendRaw({ type: 'rejoin_session', sessionId: this.sessionId, peerId: this.peerId ?? '' });
       } else {
         this.reconnectAttempt = 0;
         for (const handler of this.connectHandlers) {
@@ -77,9 +77,10 @@ export class SignalingClient {
         const msg = JSON.parse(event.data) as SignalingMessage;
         console.log('[signaling] <-', msg);
 
-        // Track sessionId from session lifecycle messages
+        // Track sessionId and the stable slot id from session lifecycle messages
         if (msg.type === 'session_created') {
           this.sessionId = msg.sessionId;
+          this.peerId = msg.peerId;
         }
 
         // Stop reconnecting if session was explicitly ended
@@ -90,6 +91,7 @@ export class SignalingClient {
 
         // Handle session_rejoined confirmation
         if (msg.type === 'session_rejoined') {
+          this.peerId = msg.peerId;
           this.reconnectAttempt = 0;
           for (const handler of this.reconnectedHandlers) {
             handler();

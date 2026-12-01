@@ -39,6 +39,8 @@ export interface JoinSessionMessage {
 export interface RejoinSessionMessage {
   type: 'rejoin_session';
   sessionId: string;
+  // Stable slot id to restore — the peerId handed out on create/join.
+  peerId: string;
 }
 
 export interface OfferMessage {
@@ -89,6 +91,8 @@ export interface SignalingIceServer {
 export interface SessionCreatedMessage {
   type: 'session_created';
   sessionId: string;
+  // Stable slot id for this membership — echoed back in rejoin_session.
+  peerId: string;
   mintUrl: string;
   rateSatsPerInterval?: number;
   intervalSeconds?: number;
@@ -105,6 +109,8 @@ export interface ViewerJoinedMessage {
 export interface SessionRejoinedMessage {
   type: 'session_rejoined';
   sessionId: string;
+  // The stable slot id that was restored.
+  peerId: string;
   bufferedCount: number;
 }
 
