@@ -145,11 +145,12 @@ export function useTutor(room: RoomContext): RoomActions {
     });
   }
 
-  function sessionCreated(id: string): void {
+  function sessionCreated(id: string, peerId: string): void {
     state.sessionId = id;
     state.rateVisible = false;
     client.setSessionId(id);
-    saveSession({ sessionId: id, peerId: '', role: 'tutor', chunkCount: 0, totalSatsPaid: 0 });
+    client.setPeerId(peerId);
+    saveSession({ sessionId: id, peerId, role: 'tutor', chunkCount: 0, totalSatsPaid: 0 });
     const invite = createInviteUrl({ sessionId: id, mintUrl: services.mintUrl, ...room.getRate() });
 
     // Media permission and ceremony run in parallel, as before.
@@ -329,8 +330,9 @@ export function useTutor(room: RoomContext): RoomActions {
     const existing = loadSession();
     if (existing !== null) {
       client.setSessionId(existing.sessionId);
+      client.setPeerId(existing.peerId);
       ui.setStatus('reconnecting -- rejoining session…');
-      client.send({ type: 'rejoin_session', sessionId: existing.sessionId });
+      client.send({ type: 'rejoin_session', sessionId: existing.sessionId, peerId: existing.peerId });
     } else {
       signalingReady = true;
       ui.setStatus('connected -- configure rate and click Start Session');
@@ -352,7 +354,7 @@ export function useTutor(room: RoomContext): RoomActions {
     switch (message.type) {
       case 'session_created':
         if (message.iceServers && message.iceServers.length > 0) iceServers = message.iceServers;
-        sessionCreated(message.sessionId);
+        sessionCreated(message.sessionId, message.peerId);
         break;
       case 'viewer_joined':
         if (message.iceServers && message.iceServers.length > 0) iceServers = message.iceServers;
@@ -380,7 +382,8 @@ export function useTutor(room: RoomContext): RoomActions {
       case 'session_rejoined':
         state.sessionId = message.sessionId;
         client.setSessionId(message.sessionId);
-        saveSession({ sessionId: message.sessionId, peerId: '', role: 'tutor', chunkCount: totalChunks, totalSatsPaid: totalSats });
+        client.setPeerId(message.peerId);
+        saveSession({ sessionId: message.sessionId, peerId: message.peerId, role: 'tutor', chunkCount: totalChunks, totalSatsPaid: totalSats });
         state.rateVisible = false;
         state.exitVisible = true;
         ui.setStatus('rejoined session — starting media…');
