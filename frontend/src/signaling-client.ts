@@ -10,6 +10,14 @@ function backoffDelay(attempt: number): number {
   return Math.round(base + jitter);
 }
 
+/** Keep the membership secret out of console logs that print whole messages. */
+function redactForLog(msg: SignalingMessage): unknown {
+  if ('rejoinToken' in msg) {
+    return { ...msg, rejoinToken: '[redacted]' };
+  }
+  return msg;
+}
+
 export class SignalingClient {
   private ws: WebSocket | null = null;
   private readonly url: string;
@@ -21,6 +29,7 @@ export class SignalingClient {
 
   private sessionId: string | null = null;
   private peerId: string | null = null;
+  private rejoinToken: string | null = null;
 
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -39,8 +48,8 @@ export class SignalingClient {
     ws.addEventListener('open', () => {
       console.log('[signaling] connected');
       if (this.isReconnecting && this.sessionId !== null) {
-        // Rejoin the same slot after reconnect, using the stored stable peerId.
-        this.sendRaw({ type: 'rejoin_session', sessionId: this.sessionId, peerId: this.peerId ?? '' });
+        // Rejoin the same slot after reconnect, proving ownership with the stored token.
+        this.sendRaw({ type: 'rejoin_session', sessionId: this.sessionId, peerId: this.peerId ?? '', rejoinToken: this.rejoinToken ?? '' });
       } else {
         this.reconnectAttempt = 0;
         for (const handler of this.connectHandlers) {
@@ -75,12 +84,13 @@ export class SignalingClient {
     ws.addEventListener('message', (event: MessageEvent<string>) => {
       try {
         const msg = JSON.parse(event.data) as SignalingMessage;
-        console.log('[signaling] <-', msg);
+        console.log('[signaling] <-', redactForLog(msg));
 
-        // Track sessionId and the stable slot id from session lifecycle messages
+        // Track sessionId, the stable slot id and the rejoin token from session lifecycle messages
         if (msg.type === 'session_created') {
           this.sessionId = msg.sessionId;
           this.peerId = msg.peerId;
+          this.rejoinToken = msg.rejoinToken;
         }
 
         // Stop reconnecting if session was explicitly ended
@@ -92,6 +102,7 @@ export class SignalingClient {
         // Handle session_rejoined confirmation
         if (msg.type === 'session_rejoined') {
           this.peerId = msg.peerId;
+          this.rejoinToken = msg.rejoinToken;
           this.reconnectAttempt = 0;
           for (const handler of this.reconnectedHandlers) {
             handler();
@@ -132,7 +143,7 @@ export class SignalingClient {
   }
 
   send(msg: SignalingMessage): void {
-    console.log('[signaling] ->', msg);
+    console.log('[signaling] ->', redactForLog(msg));
     this.sendRaw(msg);
   }
 
@@ -153,6 +164,13 @@ export class SignalingClient {
 
   getPeerId(): string | null {
     return this.peerId;
+  }
+
+  /**
+   * Store the membership secret so a later socket reconnect can prove ownership.
+   */
+  setRejoinToken(token: string): void {
+    this.rejoinToken = token;
   }
 
   onMessage(handler: (msg: SignalingMessage) => void): void {

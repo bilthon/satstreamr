@@ -145,12 +145,13 @@ export function useTutor(room: RoomContext): RoomActions {
     });
   }
 
-  function sessionCreated(id: string, peerId: string): void {
+  function sessionCreated(id: string, peerId: string, rejoinToken: string): void {
     state.sessionId = id;
     state.rateVisible = false;
     client.setSessionId(id);
     client.setPeerId(peerId);
-    saveSession({ sessionId: id, peerId, role: 'tutor', chunkCount: 0, totalSatsPaid: 0 });
+    client.setRejoinToken(rejoinToken);
+    saveSession({ sessionId: id, peerId, role: 'tutor', chunkCount: 0, totalSatsPaid: 0, rejoinToken });
     const invite = createInviteUrl({ sessionId: id, mintUrl: services.mintUrl, ...room.getRate() });
 
     // Media permission and ceremony run in parallel, as before.
@@ -331,8 +332,9 @@ export function useTutor(room: RoomContext): RoomActions {
     if (existing !== null) {
       client.setSessionId(existing.sessionId);
       client.setPeerId(existing.peerId);
+      if (existing.rejoinToken !== undefined) client.setRejoinToken(existing.rejoinToken);
       ui.setStatus('reconnecting -- rejoining session…');
-      client.send({ type: 'rejoin_session', sessionId: existing.sessionId, peerId: existing.peerId });
+      client.send({ type: 'rejoin_session', sessionId: existing.sessionId, peerId: existing.peerId, rejoinToken: existing.rejoinToken ?? '' });
     } else {
       signalingReady = true;
       ui.setStatus('connected -- configure rate and click Start Session');
@@ -354,7 +356,7 @@ export function useTutor(room: RoomContext): RoomActions {
     switch (message.type) {
       case 'session_created':
         if (message.iceServers && message.iceServers.length > 0) iceServers = message.iceServers;
-        sessionCreated(message.sessionId, message.peerId);
+        sessionCreated(message.sessionId, message.peerId, message.rejoinToken);
         break;
       case 'viewer_joined':
         if (message.iceServers && message.iceServers.length > 0) iceServers = message.iceServers;
@@ -370,7 +372,7 @@ export function useTutor(room: RoomContext): RoomActions {
         endSession();
         break;
       case 'error':
-        if (message.code === 'SESSION_NOT_FOUND') {
+        if (message.code === 'SESSION_NOT_FOUND' || message.code === 'REJOIN_UNAUTHORIZED') {
           clearSession();
           signalingReady = true;
           ui.setStatus('connected -- configure rate and click Start Session');
@@ -383,7 +385,8 @@ export function useTutor(room: RoomContext): RoomActions {
         state.sessionId = message.sessionId;
         client.setSessionId(message.sessionId);
         client.setPeerId(message.peerId);
-        saveSession({ sessionId: message.sessionId, peerId: message.peerId, role: 'tutor', chunkCount: totalChunks, totalSatsPaid: totalSats });
+        client.setRejoinToken(message.rejoinToken);
+        saveSession({ sessionId: message.sessionId, peerId: message.peerId, role: 'tutor', chunkCount: totalChunks, totalSatsPaid: totalSats, rejoinToken: message.rejoinToken });
         state.rateVisible = false;
         state.exitVisible = true;
         ui.setStatus('rejoined session — starting media…');

@@ -8,4 +8,6 @@ export interface SessionState {
   totalSatsPaid: number;
   /** Epoch ms when the opening free preview ends. Absent when the tutor offered none. */
   freeEndsAt?: number;
+  /** Per-membership secret presented to prove ownership on rejoin. */
+  rejoinToken?: string;
 }

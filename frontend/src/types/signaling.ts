@@ -41,6 +41,8 @@ export interface RejoinSessionMessage {
   sessionId: string;
   // Stable slot id to restore — the peerId handed out on create/join.
   peerId: string;
+  // Per-membership secret proving ownership of the slot, issued in session_created.
+  rejoinToken: string;
 }
 
 export interface OfferMessage {
@@ -93,6 +95,8 @@ export interface SessionCreatedMessage {
   sessionId: string;
   // Stable slot id for this membership — echoed back in rejoin_session.
   peerId: string;
+  // Per-membership secret the client presents in rejoin_session to prove ownership.
+  rejoinToken: string;
   mintUrl: string;
   rateSatsPerInterval?: number;
   intervalSeconds?: number;
@@ -111,6 +115,8 @@ export interface SessionRejoinedMessage {
   sessionId: string;
   // The stable slot id that was restored.
   peerId: string;
+  // The same per-membership secret, echoed so the client can keep it after a reconnect.
+  rejoinToken: string;
   bufferedCount: number;
 }
 

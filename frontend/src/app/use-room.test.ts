@@ -20,6 +20,7 @@ vi.mock('../signaling-client.js', () => ({ SignalingClient: class {
   onReconnected() {}
   setSessionId() {}
   setPeerId() {}
+  setRejoinToken() {}
   getPeerId() { return null; }
   send = mock.send;
   disconnect = mock.disconnect;
@@ -84,7 +85,7 @@ it('characterizes viewer manual join without media or preparation before consent
   window.history.replaceState({}, '', '/room.html?session=demo');
   await import('../pages/room.js');
   mock.connect();
-  mock.message({ type: 'session_created', sessionId: 'demo', peerId: 'slot-1', mintUrl: 'https://mint.test', rateSatsPerInterval: 2, intervalSeconds: 10, freeSeconds: 60 });
+  mock.message({ type: 'session_created', sessionId: 'demo', peerId: 'slot-1', rejoinToken: 'viewer-token', mintUrl: 'https://mint.test', rateSatsPerInterval: 2, intervalSeconds: 10, freeSeconds: 60 });
   await flush();
   expect(el('rate-config').style.display).toBe('none');
   expect(el('session-display').textContent).toBe('Session: demo');
