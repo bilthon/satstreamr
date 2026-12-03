@@ -25,6 +25,6 @@ Preconditions:
 
 ## Gotchas
 
-- `frontend/.env` sets `VITE_SIGNALING_URL` for the developer's Vite on port 5173. `frontend.sh` clears that variable, plus `VITE_MINT_URL` and `VITE_LND_CUSTOMER_REST_URL`, so this page uses `/ws` on its own name and port 5174. A room whose socket is `wss://localhost:5173/ws` is the developer's server.
+- `frontend/.env` sets `VITE_SIGNALING_URL` for the developer's Vite on port 5173. `frontend.sh` clears that variable and `VITE_LND_CUSTOMER_REST_URL`, and sets `VITE_MINT_URL` to `http://127.0.0.1:13338`, so this page uses `/ws` on its own name and port 5174. A room whose socket is `wss://localhost:5173/ws` is the developer's server.
 - The tutor and the viewer are the same `room.html`. The query string is the role.
 - `Start Session` creates the invite before the camera starts. The invite link is the proof that this run's signaling server accepted the session.

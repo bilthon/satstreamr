@@ -9,12 +9,10 @@ PID_FILE="$STATE/frontend.pid"
 LOG="$STATE/frontend.log"
 
 mkdir -p "$STATE"
-TRUSTED_CERT="$ROOT/frontend/node_modules/.vite/basic-ssl"
-if [[ -f "$TRUSTED_CERT/_cert.pem" ]]; then
-  CERT_DIR="$TRUSTED_CERT"
-else
-  CERT_DIR="$STATE/basic-ssl"
-fi
+# Keep the stack's certificate apart from the developer's Vite cache. The
+# plugin reuses any cached certificate younger than 30 days without checking
+# its names, and the developer's one does not name producer/consumer.localhost.
+CERT_DIR="$STATE/basic-ssl"
 if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then
   echo "[verify] frontend already running (pid $(cat "$PID_FILE"))"
 else
@@ -37,7 +35,9 @@ env["SATSTREAMR_SIGNALING_PROXY"] = "ws://127.0.0.1:18080"
 # frontend/.env is for the developer's Vite. An empty value wins over that
 # file, and the page then uses the same-origin /ws, /mint, and /lnd-customer proxies.
 env["VITE_SIGNALING_URL"] = ""
-env["VITE_MINT_URL"] = "https://producer.localhost:5174/mint"
+# Both participants must use the same mint URL string. Point at the mint
+# itself so neither participant depends on the other's origin or certificate.
+env["VITE_MINT_URL"] = "http://127.0.0.1:13338"
 env["VITE_LND_CUSTOMER_REST_URL"] = ""
 env["SATSTREAMR_SSL_CERT_DIR"] = cert_dir
 vite = os.path.join(frontend, "node_modules", ".bin", "vite")
