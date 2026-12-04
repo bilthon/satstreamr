@@ -26,6 +26,10 @@ pid_file="$SCRIPT_DIR/state/frontend.pid"
 kill -0 "$(cat "$pid_file")" 2>/dev/null || fail "frontend pid $(cat "$pid_file") is not running"
 curl -kfsS https://producer.localhost:5174/ | grep -q 'Satstreamr' || fail "https://producer.localhost:5174/ did not serve Satstreamr"
 curl -kfsS https://consumer.localhost:5174/ | grep -q 'Satstreamr' || fail "https://consumer.localhost:5174/ did not serve Satstreamr"
+san="$(openssl s_client -connect 127.0.0.1:5174 -servername producer.localhost </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName 2>/dev/null || true)"
+for host in producer.localhost consumer.localhost; do
+  tr ',' '\n' <<<"$san" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qxF "DNS:$host" || fail "frontend certificate does not name $host; restart frontend.sh so it writes infra/verify/state/basic-ssl"
+done
 python3 "$SCRIPT_DIR/check-signaling.py" || fail "signaling on ws://127.0.0.1:18080 did not pong"
 python3 - <<'PY' || fail "verification frontend is still using VITE_SIGNALING_URL from frontend/.env"
 import json, ssl, urllib.request
