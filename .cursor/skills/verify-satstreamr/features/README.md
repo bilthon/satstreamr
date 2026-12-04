@@ -5,7 +5,7 @@ This directory is the maintained source for verifying Satstreamr's user-facing b
 ## Baseline preconditions
 
 - The verification stack is the one `bash infra/verify/up.sh` started. Doctor must print `doctor: ok`.
-- Open the tutor at `https://producer.localhost:5174/` and the viewer at `https://consumer.localhost:5174/`. Accept the self-signed certificate on each name if the browser asks.
+- Open the tutor at `https://producer.localhost:5174/` and the viewer at `https://consumer.localhost:5174/`. Use `bash infra/verify/browser.sh`, or its `--print-flags`, so the browser accepts the stack's self-signed certificate on both names.
 - Each origin has its own home wallet, and each starts at `0`. A balance left by an earlier proof on that same name is not this baseline. `127.0.0.1` is a third wallet. Do not fund it and call it the viewer's.
 - Do not drive `https://127.0.0.1:5173/`, port 3338, port 8080, or the Polar containers.
 
