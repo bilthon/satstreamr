@@ -81,6 +81,7 @@ export function useViewer(room: RoomContext): RoomActions {
   }
   let peer = services.createPeer();
   let tutorOfferArrived = false;
+  let iceServers: RTCIceServer[] | undefined;
   const client = services.createClient();
 
   function stopCountdown(): void {
@@ -288,6 +289,13 @@ export function useViewer(room: RoomContext): RoomActions {
     }
   }
 
+  function renewPeer(): void {
+    peer.close();
+    peer = services.createPeer();
+    setupPeer();
+    if (iceServers) peer.useIceServers(iceServers);
+  }
+
   setupPeer();
   client.onConnect(() => {
     if (!active()) return;
@@ -350,7 +358,10 @@ export function useViewer(room: RoomContext): RoomActions {
         assignedRejoinToken = message.rejoinToken;
         client.setPeerId(message.peerId);
         updateSession({ peerId: message.peerId, rejoinToken: message.rejoinToken });
-        if (message.iceServers && message.iceServers.length > 0) peer.useIceServers(message.iceServers);
+        if (message.iceServers && message.iceServers.length > 0) {
+          iceServers = message.iceServers;
+          peer.useIceServers(iceServers);
+        }
         try {
           services.validateMint(message.mintUrl);
         } catch (error) {
@@ -380,6 +391,10 @@ export function useViewer(room: RoomContext): RoomActions {
         });
         break;
       case 'offer':
+        // A later offer means the tutor rebuilt its connection (for example after a page
+        // reload). The old peer already carries our tracks, so answer on a fresh one.
+        // Swap synchronously so the tutor's trickled candidates reach the new peer.
+        if (tutorOfferArrived) renewPeer();
         tutorOfferArrived = true;
         void handleOffer(message.sdp as RTCSessionDescriptionInit);
         break;

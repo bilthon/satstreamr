@@ -5,7 +5,7 @@ Rejoin restores an existing tutor membership after a room reload. The saved peer
 ## Sub-features
 
 - `tutor-token` rejoins the same slot after a tutor reload by sending the saved membership token; the server answers `session_rejoined`.
-- `tutor-reload` restores the room and resumes viewer payments. **Known bug [#84](https://github.com/bilthon/satstreamr/issues/84):** after the reload the viewer never answers the tutor's new offer, the payment channel stays `connecting…` and `#session-display` stays empty. Pre-existing: it fails the same way on `develop` before the token and with signaling `4ca7e01`. The spec marks it `test.fail()`.
+- `tutor-reload` restores the room after a tutor reload: the invite card shows the same session code and invite URL, the payment channel opens again and viewer payments resume. The viewer answers the tutor's new offer on a fresh peer connection (fixed in #84).
 - `bad-token` rejects an invalid saved token, clears the saved tutor session and returns to the start screen.
 
 ## How to get to it (user POV)
@@ -26,7 +26,7 @@ Run from the repository root:
 cd e2e && npx playwright test tests/rejoin.spec.ts --output=../.verify-evidence/rejoin/playwright-output
 ```
 
-- **Reload.** Start the default-rate session, join the funded viewer and observe a tutor receipt. Read the `streaming_session` row using page.evaluate; record only token presence and length. Reload the tutor. Verify the same session and peer in outgoing `rejoin_session` and incoming `session_rejoined`, a token on the request, the unchanged room URL, the same session id in the UI and no Start Session screen. Observe two increasing tutor receipt totals after reload without rejoining the viewer.
+- **Reload.** Start the default-rate session, join the funded viewer and observe a tutor receipt. Read the `streaming_session` row using page.evaluate; record only token presence and length. Reload the tutor. Verify the same session and peer in outgoing `rejoin_session` and incoming `session_rejoined`, a token on the request, the unchanged room URL, the same session code and invite URL in the invite card and no Start Session screen. Observe two increasing tutor receipt totals after reload without rejoining the viewer.
 - **Reject.** In a fresh tutor session change only the saved `rejoinToken` to an intentionally wrong value. Reload. Verify the outgoing rejoin attempt, incoming `REJOIN_UNAUTHORIZED`, cleared saved row, and enabled Start Session screen. Do not treat SESSION_NOT_FOUND as equivalent proof.
 - **Proof.** Save these under `.verify-evidence/rejoin/`:
   - `reload-before`, `reload-restored`, `reload-after`, `viewer-paid`, `bad-token-before`, `bad-token-after`: each has `.aria.txt` (including URL) and `.png`.

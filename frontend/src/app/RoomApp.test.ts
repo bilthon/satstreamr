@@ -340,6 +340,28 @@ it('reacquires tutor media and renegotiates after session_rejoined', async () =>
   expect(el('exit-session-btn').style.display).toBe('inline-block');
 });
 
+it('shows the saved invite again after session_rejoined', async () => {
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'tutor-token', role: 'tutor', chunkCount: 0, totalSatsPaid: 0,
+    inviteUrl: 'https://app.test/room.html?session=saved&rate=2' });
+  const h = harness();
+  h.connect();
+  h.message({ type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'tutor-token', bufferedCount: 0 });
+  await flush();
+  expect(el('invite-section').style.display).toBe('block');
+  expect(el('invite-session-id').textContent).toBe('saved');
+  expect(el('invite-url').textContent).toBe('https://app.test/room.html?session=saved&rate=2');
+  expect(loadSession()).toMatchObject({ inviteUrl: 'https://app.test/room.html?session=saved&rate=2' });
+});
+
+it('saves the invite URL with a created tutor session', async () => {
+  const h = harness();
+  h.connect();
+  await click('start-session-btn');
+  h.message(created);
+  await flush();
+  expect(loadSession()?.inviteUrl).toContain('session=demo');
+});
+
 it('shows empty-wallet guidance without starting payments', async () => {
   vi.useFakeTimers();
   const h = harness('?session=demo', 0);
@@ -593,6 +615,27 @@ it('gives the negotiated peer the TURN servers from signaling', async () => {
   await flush();
   const offering = tutor.peers.find(item => item.createOffer.mock.calls.length > 0);
   expect(offering?.useIceServers).toHaveBeenCalledWith(turnServers);
+});
+
+it('answers a renegotiated tutor offer on a fresh peer', async () => {
+  const h = harness('?session=demo', 20, { distinctPeers: true });
+  h.connect();
+  h.message({ ...created, iceServers: turnServers } as SignalingMessage);
+  await flush();
+  await click('join-confirm-accept');
+  h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'first' } });
+  await flush();
+  const first = h.peers.find(item => item.handleOffer.mock.calls.length > 0)!;
+  h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'second' } });
+  h.message({ type: 'ice_candidate', candidate: remoteSrflx, fromPeerId: 'tutor' });
+  await flush();
+  const second = h.peers.find(item => item !== first && item.handleOffer.mock.calls.length > 0);
+  expect(first.handleOffer).toHaveBeenCalledOnce();
+  expect(first.close).toHaveBeenCalled();
+  expect(second?.handleOffer).toHaveBeenCalledWith({ type: 'offer', sdp: 'second' }, h.stream);
+  expect(second?.useIceServers).toHaveBeenCalledWith(turnServers);
+  expect(second?.addIceCandidate).toHaveBeenCalledWith(remoteSrflx);
+  expect(h.send.mock.calls.filter(([msg]) => msg.type === 'answer')).toHaveLength(2);
 });
 
 it('keeps the answer status when wallet preparation finishes afterwards', async () => {

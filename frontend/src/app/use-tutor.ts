@@ -151,8 +151,8 @@ export function useTutor(room: RoomContext): RoomActions {
     client.setSessionId(id);
     client.setPeerId(peerId);
     client.setRejoinToken(rejoinToken);
-    saveSession({ sessionId: id, peerId, role: 'tutor', chunkCount: 0, totalSatsPaid: 0, rejoinToken });
     const invite = createInviteUrl({ sessionId: id, mintUrl: services.mintUrl, ...room.getRate() });
+    saveSession({ sessionId: id, peerId, role: 'tutor', chunkCount: 0, totalSatsPaid: 0, rejoinToken, inviteUrl: invite });
 
     // Media permission and ceremony run in parallel, as before.
     void startMedia();
@@ -381,19 +381,25 @@ export function useTutor(room: RoomContext): RoomActions {
           console.error('[tutor] signaling error:', message.code, message.message);
         }
         break;
-      case 'session_rejoined':
+      case 'session_rejoined': {
         state.sessionId = message.sessionId;
         client.setSessionId(message.sessionId);
         client.setPeerId(message.peerId);
         client.setRejoinToken(message.rejoinToken);
-        saveSession({ sessionId: message.sessionId, peerId: message.peerId, role: 'tutor', chunkCount: totalChunks, totalSatsPaid: totalSats, rejoinToken: message.rejoinToken });
+        const inviteUrl = loadSession()?.inviteUrl;
+        saveSession({ sessionId: message.sessionId, peerId: message.peerId, role: 'tutor', chunkCount: totalChunks, totalSatsPaid: totalSats, rejoinToken: message.rejoinToken,
+          ...(inviteUrl !== undefined ? { inviteUrl } : {}) });
         state.rateVisible = false;
         state.exitVisible = true;
+        state.inviteId = message.sessionId;
+        if (inviteUrl !== undefined) state.inviteUrl = inviteUrl;
+        state.inviteVisible = true;
         ui.setStatus('rejoined session — starting media…');
         localStream?.getTracks().forEach(track => track.stop());
         localStream = null;
         void startMedia().then(() => { if (active() && localStream) void viewerJoined(); });
         break;
+      }
     }
   });
 
