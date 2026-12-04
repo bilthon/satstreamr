@@ -391,9 +391,11 @@ export function useTutor(room: RoomContext): RoomActions {
           ...(inviteUrl !== undefined ? { inviteUrl } : {}) });
         state.rateVisible = false;
         state.exitVisible = true;
-        state.inviteId = message.sessionId;
-        if (inviteUrl !== undefined) state.inviteUrl = inviteUrl;
-        state.inviteVisible = true;
+        if (inviteUrl !== undefined) {
+          state.inviteId = message.sessionId;
+          state.inviteUrl = inviteUrl;
+          state.inviteVisible = true;
+        }
         ui.setStatus('rejoined session — starting media…');
         localStream?.getTracks().forEach(track => track.stop());
         localStream = null;
