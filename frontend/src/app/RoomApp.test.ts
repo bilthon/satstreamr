@@ -648,6 +648,30 @@ it('answers a renegotiated tutor offer on a fresh peer', async () => {
   expect(h.send.mock.calls.filter(([msg]) => msg.type === 'answer')).toHaveLength(2);
 });
 
+it('ignores a late close from the replaced peer channel', async () => {
+  const h = harness('?session=demo', 20, { distinctPeers: true });
+  h.connect();
+  h.message(created);
+  await flush();
+  await click('join-confirm-accept');
+  const open = (index: number) => {
+    const raw = { onopen: null, onclose: null } as unknown as RTCDataChannel;
+    h.peers[index]!.onDataChannel?.({ channel: raw } as RTCDataChannelEvent);
+    raw.onopen?.call(raw, new Event('open'));
+    return raw;
+  };
+  h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'first' } });
+  await flush();
+  const old = open(0);
+  h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'second' } });
+  await flush();
+  open(h.peers.length - 1);
+  h.scheduler.stop.mockClear();
+  old.onclose?.call(old, new Event('close'));
+  expect(h.scheduler.stop).not.toHaveBeenCalled();
+  expect(el('dc-status').textContent).toBe('payment channel: open');
+});
+
 it('does not send an answer from a superseded offer', async () => {
   const h = harness('?session=demo', 20, { distinctPeers: true });
   h.connect();

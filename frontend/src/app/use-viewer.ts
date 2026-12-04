@@ -173,6 +173,7 @@ export function useViewer(room: RoomContext): RoomActions {
   }
 
   function setupPeer(): void {
+    const owner = peer;
     wireSharedPeerHandlers(peer, () => sessionId, client, ui.setStatus, room.remoteVideo());
     peer.onDataChannel = event => {
       const raw = event.channel;
@@ -240,6 +241,8 @@ export function useViewer(room: RoomContext): RoomActions {
         scheduler.start();
       };
       raw.onclose = () => {
+        // A replaced peer's channel can close after the new one opened; leave the new one alone.
+        if (owner !== peer) return;
         ui.setDcStatus('closed');
         releaseChannel();
       };
