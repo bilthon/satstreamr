@@ -12,6 +12,9 @@ export default defineConfig({
   outputDir: './test-results',
   use: {
     channel: 'chrome',
+    // Keep a full trace (actions, DOM snapshots, network, console) only when a test
+    // fails. Open it with `npx playwright show-trace <path>/trace.zip`.
+    trace: 'retain-on-failure',
     ignoreHTTPSErrors: true,
     permissions: ['camera', 'microphone'],
     launchOptions: {

@@ -30,3 +30,7 @@ The other flows follow their feature files in the same directory and write to
 
 Run one flow with `npx playwright test tests/<flow>.spec.ts`. Tests run headless;
 add `--headed` to watch the two browsers, or `--ui` to step through them.
+
+When a test fails, its full trace (actions, DOM snapshots, network, console of
+both browsers) is kept under `test-results/`; open it with
+`npx playwright show-trace test-results/<test>/trace.zip`.
