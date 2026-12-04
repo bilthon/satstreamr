@@ -253,7 +253,7 @@ describe('claimProofs', () => {
     vi.clearAllMocks();
     mockGetFeesForProofs.mockReturnValue(0);
     mockLoadMint.mockResolvedValue(undefined);
-    mockGetKeys.mockResolvedValue({});
+    mockGetKeys.mockResolvedValue({ id: 'mock-keyset-id', unit: 'sat', keys: {} });
   });
 
   it('swaps proofs and returns success with new proofs', async () => {
