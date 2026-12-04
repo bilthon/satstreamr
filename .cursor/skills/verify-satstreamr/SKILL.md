@@ -42,6 +42,8 @@ A non-zero exit means this instance is not worth driving. Read the `doctor:` lin
 
 ## Drive
 
+For deposit, start-streaming plus join-stream, tip-sound and withdraw, run the committed Playwright specs instead of driving by hand. After `doctor.sh` prints `doctor: ok`, run `cd e2e && npm install && npx playwright test` (later runs: `cd e2e && npm test`; one flow: `npx playwright test tests/<flow>.spec.ts`). They drive a headless tutor context on `producer.localhost` and a viewer context on `consumer.localhost` with fake camera and microphone, and write each feature file's proof files under `.verify-evidence/<flow>/`. See `e2e/README.md`. Drive by hand only for a flow without a spec, or when a spec fails and you need to see why.
+
 Read `.cursor/skills/verify-satstreamr/features/README.md`, then the feature file. Drive the tutor on `https://producer.localhost:5174/` and the viewer on `https://consumer.localhost:5174/`. Do not use `https://127.0.0.1:5174/` for a wallet proof. That host is a third origin and its wallet is neither the tutor's nor the viewer's.
 
 Use accessible names and these ids. Do not click by coordinates.

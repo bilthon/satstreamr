@@ -11,6 +11,7 @@ This directory is the maintained source for verifying Satstreamr's user-facing b
 
 ## Driving conventions
 
+- Deposit, start-streaming with join-stream, tip-sound and withdraw have committed Playwright specs in `e2e/tests/`. Run them with `cd e2e && npm test`; they produce the proof files each feature file lists.
 - Start every recipe from the baseline unless its preconditions say otherwise.
 - Prefer the accessible name, then the id listed in the skill.
 - Pay Lightning only with `bash infra/verify/pay-invoice.sh`.
