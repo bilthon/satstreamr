@@ -22,7 +22,7 @@ bash infra/verify/doctor.sh
 bash infra/verify/browser.sh
 ```
 
-`browser.sh` opens Chrome on both origins with its own profile under `infra/verify/state/chrome-profile` and `--ignore-certificate-errors-spki-list` pinned to the certificate `frontend.sh` serves, so the browser accepts that certificate and no other. Extra arguments replace the two URLs, for example `--headless=new --dump-dom https://consumer.localhost:5174/`. `--print-flags` prints the flags for another launcher, such as Playwright's `args`. Without those flags a browser refuses both names with `ERR_CERT_AUTHORITY_INVALID`.
+`browser.sh` opens Chrome on both origins with its own profile under `infra/verify/state/chrome-profile` and `--ignore-certificate-errors-spki-list` pinned to the public key of the certificate `frontend.sh` serves. The browser accepts a certificate signed with that key and nothing else; only `infra/verify/state/basic-ssl` holds it, and the hash is read at each launch because the certificate and key are renewed every 30 days. Extra arguments replace the two URLs, for example `--headless=new --dump-dom https://consumer.localhost:5174/`. `--print-flags` prints the flags for another launcher, such as Playwright's `args`. Without those flags a browser refuses both names with `ERR_CERT_AUTHORITY_INVALID`.
 
 `up.sh` is ready when it prints `VERIFY_READY mint=http://127.0.0.1:13338 signaling=ws://127.0.0.1:18080`. The first run pulls bitcoind, LND, a Python image, and a Node image, installs Nutshell from `infra/requirements-mint.lock.txt`, builds the signaling server from the sibling `satstreamr-signaling` repo, mines regtest blocks, and opens one channel. That can take several minutes. Later runs reuse the Docker volumes until `down.sh`.
 
