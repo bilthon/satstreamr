@@ -340,6 +340,38 @@ it('reacquires tutor media and renegotiates after session_rejoined', async () =>
   expect(el('exit-session-btn').style.display).toBe('inline-block');
 });
 
+it('shows the saved invite again after session_rejoined', async () => {
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'tutor-token', role: 'tutor', chunkCount: 0, totalSatsPaid: 0,
+    inviteUrl: 'https://app.test/room.html?session=saved&rate=2' });
+  const h = harness();
+  h.connect();
+  h.message({ type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'tutor-token', bufferedCount: 0 });
+  await flush();
+  expect(el('invite-section').style.display).toBe('block');
+  expect(el('invite-session-id').textContent).toBe('saved');
+  expect(el('invite-url').textContent).toBe('https://app.test/room.html?session=saved&rate=2');
+  expect(loadSession()).toMatchObject({ inviteUrl: 'https://app.test/room.html?session=saved&rate=2' });
+});
+
+it('keeps the invite card hidden after rejoining a saved session without an invite URL', async () => {
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'tutor-token', role: 'tutor', chunkCount: 0, totalSatsPaid: 0 });
+  const h = harness();
+  h.connect();
+  h.message({ type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'tutor-token', bufferedCount: 0 });
+  await flush();
+  expect(el('invite-section').style.display).toBe('none');
+  expect(loadSession()).not.toHaveProperty('inviteUrl');
+});
+
+it('saves the invite URL with a created tutor session', async () => {
+  const h = harness();
+  h.connect();
+  await click('start-session-btn');
+  h.message(created);
+  await flush();
+  expect(loadSession()?.inviteUrl).toContain('session=demo');
+});
+
 it('shows empty-wallet guidance without starting payments', async () => {
   vi.useFakeTimers();
   const h = harness('?session=demo', 0);
@@ -593,6 +625,85 @@ it('gives the negotiated peer the TURN servers from signaling', async () => {
   await flush();
   const offering = tutor.peers.find(item => item.createOffer.mock.calls.length > 0);
   expect(offering?.useIceServers).toHaveBeenCalledWith(turnServers);
+});
+
+it('answers a renegotiated tutor offer on a fresh peer', async () => {
+  const h = harness('?session=demo', 20, { distinctPeers: true });
+  h.connect();
+  h.message({ ...created, iceServers: turnServers } as SignalingMessage);
+  await flush();
+  await click('join-confirm-accept');
+  h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'first' } });
+  await flush();
+  const first = h.peers.find(item => item.handleOffer.mock.calls.length > 0)!;
+  h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'second' } });
+  h.message({ type: 'ice_candidate', candidate: remoteSrflx, fromPeerId: 'tutor' });
+  await flush();
+  const second = h.peers.find(item => item !== first && item.handleOffer.mock.calls.length > 0);
+  expect(first.handleOffer).toHaveBeenCalledOnce();
+  expect(first.close).toHaveBeenCalled();
+  expect(second?.handleOffer).toHaveBeenCalledWith({ type: 'offer', sdp: 'second' }, h.stream);
+  expect(second?.useIceServers).toHaveBeenCalledWith(turnServers);
+  expect(second?.addIceCandidate).toHaveBeenCalledWith(remoteSrflx);
+  expect(h.send.mock.calls.filter(([msg]) => msg.type === 'answer')).toHaveLength(2);
+});
+
+it('ignores a late close from the replaced peer channel', async () => {
+  const h = harness('?session=demo', 20, { distinctPeers: true });
+  h.connect();
+  h.message(created);
+  await flush();
+  await click('join-confirm-accept');
+  const open = (index: number) => {
+    const raw = { onopen: null, onclose: null } as unknown as RTCDataChannel;
+    h.peers[index]!.onDataChannel?.({ channel: raw } as RTCDataChannelEvent);
+    raw.onopen?.call(raw, new Event('open'));
+    return raw;
+  };
+  h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'first' } });
+  await flush();
+  const old = open(0);
+  h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'second' } });
+  await flush();
+  open(h.peers.length - 1);
+  h.scheduler.stop.mockClear();
+  old.onclose?.call(old, new Event('close'));
+  expect(h.scheduler.stop).not.toHaveBeenCalled();
+  expect(el('dc-status').textContent).toBe('payment channel: open');
+});
+
+it('does not send an answer from a superseded offer', async () => {
+  const h = harness('?session=demo', 20, { distinctPeers: true });
+  h.connect();
+  h.message(created);
+  await flush();
+  await click('join-confirm-accept');
+  let finish!: (answer: RTCSessionDescriptionInit) => void;
+  h.peers[0]!.handleOffer.mockReturnValue(new Promise<RTCSessionDescriptionInit>(resolve => { finish = resolve; }));
+  h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'old' } });
+  await flush();
+  h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'new' } });
+  await flush();
+  finish({ type: 'answer', sdp: 'obsolete' });
+  await flush();
+  const answers = h.send.mock.calls.filter(([msg]) => msg.type === 'answer').map(([msg]) => (msg as { sdp: { sdp: string } }).sdp.sdp);
+  expect(answers).toEqual(['fake']);
+});
+
+it('negotiates only the latest offer queued before consent', async () => {
+  vi.useFakeTimers();
+  const h = harness('?session=demo', 20, { distinctPeers: true });
+  h.connect();
+  h.message(created);
+  for (const sdp of ['old', 'new']) h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp } });
+  await flush();
+  expect(h.peers.every(item => item.handleOffer.mock.calls.length === 0)).toBe(true);
+  await click('join-confirm-accept');
+  await vi.advanceTimersByTimeAsync(100);
+  await flush();
+  const offers = h.peers.flatMap(item => item.handleOffer.mock.calls.map(([offer]) => (offer as RTCSessionDescriptionInit).sdp));
+  expect(offers).toEqual(['new']);
+  expect(h.send.mock.calls.filter(([msg]) => msg.type === 'answer')).toHaveLength(1);
 });
 
 it('keeps the answer status when wallet preparation finishes afterwards', async () => {

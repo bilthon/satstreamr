@@ -10,4 +10,6 @@ export interface SessionState {
   freeEndsAt?: number;
   /** Per-membership secret presented to prove ownership on rejoin. */
   rejoinToken?: string;
+  /** Tutor only: the invite shown when the session was created, restored after a reload. */
+  inviteUrl?: string;
 }

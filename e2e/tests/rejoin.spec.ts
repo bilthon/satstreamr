@@ -75,12 +75,7 @@ test('tutor reload rejoins the same slot with its saved token', async ({ tutor, 
   }
 });
 
-// Known bug #84: after a tutor reload the viewer never answers the tutor's new offer,
-// so the payment channel stays connecting and #session-display stays empty. This test
-// documents the expected recovery and is expected to fail until #84 is fixed; when it
-// starts passing, Playwright reports it, and test.fail should be removed.
 test('tutor reload restores the room and viewer payments resume', async ({ tutor, viewer }) => {
-  test.fail(true, 'https://github.com/bilthon/satstreamr/issues/84');
   test.setTimeout(90_000);
   const proof = evidence('rejoin');
   const frames = captureFrames(tutor);
@@ -108,8 +103,9 @@ test('tutor reload restores the room and viewer payments resume', async ({ tutor
     ]));
     await expect(tutor).toHaveURL(roomUrl);
     await expect(tutor.getByRole('button', { name: 'Start Session', exact: true })).toBeHidden();
-    // Tutor URLs have no session query; the restored room must identify itself in the UI.
-    await expect.soft(tutor.locator('#session-display')).toHaveText(`Session: ${sessionId}`);
+    // Tutor URLs have no session query; the restored invite card identifies the room (#84).
+    await expect(tutor.locator('#invite-session-id')).toHaveText(sessionId!);
+    await expect(tutor.locator('#invite-url')).toHaveText(invite);
     await expect(tutor.locator('#dc-status')).toHaveText('payment channel: open');
     const restoredTotal = await received(tutor);
     await proof.page(tutor, 'reload-restored');

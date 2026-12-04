@@ -81,6 +81,9 @@ export function useViewer(room: RoomContext): RoomActions {
   }
   let peer = services.createPeer();
   let tutorOfferArrived = false;
+  // Bumped on every offer; a handler whose offer was superseded stops before negotiating or answering.
+  let offerGeneration = 0;
+  let iceServers: RTCIceServer[] | undefined;
   const client = services.createClient();
 
   function stopCountdown(): void {
@@ -170,6 +173,7 @@ export function useViewer(room: RoomContext): RoomActions {
   }
 
   function setupPeer(): void {
+    const owner = peer;
     wireSharedPeerHandlers(peer, () => sessionId, client, ui.setStatus, room.remoteVideo());
     peer.onDataChannel = event => {
       const raw = event.channel;
@@ -237,6 +241,8 @@ export function useViewer(room: RoomContext): RoomActions {
         scheduler.start();
       };
       raw.onclose = () => {
+        // A replaced peer's channel can close after the new one opened; leave the new one alone.
+        if (owner !== peer) return;
         ui.setDcStatus('closed');
         releaseChannel();
       };
@@ -257,17 +263,18 @@ export function useViewer(room: RoomContext): RoomActions {
     }
   }
 
-  async function handleOffer(offer: RTCSessionDescriptionInit): Promise<void> {
+  async function handleOffer(offer: RTCSessionDescriptionInit, generation: number): Promise<void> {
+    const current = () => active() && generation === offerGeneration;
     if (sessionId === null) {
       ui.showError('Offer received but no sessionId');
       return;
     }
-    if (!await decision || !active()) return;
+    if (!await decision || !current()) return;
     if (localStream === null) {
       ui.setStatus('offer received -- waiting for local media…');
       await waitForMedia();
     }
-    if (!active()) return;
+    if (!current()) return;
     if (localStream === null) {
       ui.showError('Local media stream unavailable -- cannot answer offer');
       return;
@@ -279,13 +286,20 @@ export function useViewer(room: RoomContext): RoomActions {
     dataChannel = null;
     try {
       const answer = await peer.handleOffer(offer, localStream);
-      if (!active()) return;
+      if (!current()) return;
       client.send({ type: 'answer', sessionId, sdp: answer });
       ui.setStatus('answer sent -- waiting for ICE…');
       state.exitVisible = true;
     } catch (error) {
-      if (active()) ui.showError(`Failed to handle offer: ${error instanceof Error ? error.message : String(error)}`);
+      if (current()) ui.showError(`Failed to handle offer: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  function renewPeer(): void {
+    peer.close();
+    peer = services.createPeer();
+    setupPeer();
+    if (iceServers) peer.useIceServers(iceServers);
   }
 
   setupPeer();
@@ -350,7 +364,10 @@ export function useViewer(room: RoomContext): RoomActions {
         assignedRejoinToken = message.rejoinToken;
         client.setPeerId(message.peerId);
         updateSession({ peerId: message.peerId, rejoinToken: message.rejoinToken });
-        if (message.iceServers && message.iceServers.length > 0) peer.useIceServers(message.iceServers);
+        if (message.iceServers && message.iceServers.length > 0) {
+          iceServers = message.iceServers;
+          peer.useIceServers(iceServers);
+        }
         try {
           services.validateMint(message.mintUrl);
         } catch (error) {
@@ -380,8 +397,12 @@ export function useViewer(room: RoomContext): RoomActions {
         });
         break;
       case 'offer':
+        // A later offer means the tutor rebuilt its connection (for example after a page
+        // reload). The old peer already carries our tracks, so answer on a fresh one.
+        // Swap synchronously so the tutor's trickled candidates reach the new peer.
+        if (tutorOfferArrived) renewPeer();
         tutorOfferArrived = true;
-        void handleOffer(message.sdp as RTCSessionDescriptionInit);
+        void handleOffer(message.sdp as RTCSessionDescriptionInit, ++offerGeneration);
         break;
       case 'ice_candidate':
         void peer.addIceCandidate(message.candidate as RTCIceCandidateInit);
