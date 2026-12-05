@@ -232,7 +232,7 @@ export class PaymentScheduler {
   }
 
   private handleAck(ackedChunkId: number): void {
-    if (ackedChunkId !== this.chunkId) {
+    if (ackedChunkId !== this.chunkId || this.inflightEncodedToken === null) {
       console.warn(
         `[payment-scheduler] received ack for chunk #${ackedChunkId} but expected #${this.chunkId} — ignoring`,
       );

@@ -77,6 +77,22 @@ describe('PaymentScheduler', () => {
     t.scheduler.stop();
   });
 
+  it('ignores an unsolicited ACK for the next chunk before any token was sent', async () => {
+    const t = setup();
+    t.scheduler.start();
+    t.receive({ type: 'payment_ack', chunkId: 0 });
+    expect(t.paid).not.toHaveBeenCalled();
+    expect(t.stateChanged).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.payments()[0]?.chunkId).toBe(0);
+    t.receive({ type: 'payment_ack', chunkId: 0 });
+    t.receive({ type: 'payment_ack', chunkId: 0 });
+    t.receive({ type: 'payment_ack', chunkId: 1 });
+    expect(t.paid).toHaveBeenCalledTimes(1);
+    expect(t.stateChanged).toHaveBeenCalledTimes(1);
+    t.scheduler.stop();
+  });
+
   it('happy path: three intervals persist three paid chunks', async () => {
     const t = setup();
     t.scheduler.start();

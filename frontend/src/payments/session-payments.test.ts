@@ -101,7 +101,7 @@ describe('session sender', () => {
 });
 
 describe('session receiver', () => {
-  it('checks and claims before ACK, counts net sats before wallet append', async () => {
+  it('persists net sats before acknowledging the payment', async () => {
     const s = setup();
     sdk.states.mockImplementation(async () => { s.events.push('check'); return [{ state: 'UNSPENT' }]; });
     sdk.swap.mockImplementation(async (amount: number) => {
@@ -111,7 +111,7 @@ describe('session receiver', () => {
     const unsubscribe = onBalanceChange(balance => s.events.push(`wallet:${balance}`));
     await s.receiver.receive(0, 'token');
     unsubscribe();
-    expect(s.events).toEqual(['check', 'swap:9', 'payment_ack', 'received:9', 'wallet:9', 'ready']);
+    expect(s.events).toEqual(['check', 'swap:9', 'wallet:9', 'received:9', 'payment_ack', 'ready']);
     expect(s.received()).toBe(9);
     expect(getBalance()).toBe(9);
   });
@@ -147,7 +147,7 @@ describe('session receiver', () => {
     expect(s.received()).toBe(9);
   });
 
-  it('does not serialize in-flight claims or pin replies to an old channel', async () => {
+  it('shares an in-flight claim and replies on the current channel', async () => {
     const replies: string[] = [];
     let channel = 'old';
     const receiver = createCashuReceiver({
@@ -159,27 +159,45 @@ describe('session receiver', () => {
     sdk.swap.mockReturnValue(claim);
     const first = receiver.receive(0, 'token');
     const second = receiver.receive(0, 'token');
-    // Both receipts pass duplicate validation before either claim completes.
     channel = 'new';
     release({ keep: [], send: [proof(9)] });
     await Promise.all([first, second]);
-    expect(sdk.swap).toHaveBeenCalledTimes(2);
+    expect(sdk.swap).toHaveBeenCalledTimes(1);
     expect(replies).toEqual(['new:payment_ack', 'new:payment_ack']);
-    expect(getBalance()).toBe(18);
+    expect(getBalance()).toBe(9);
   });
 
-  it('rejects duplicate/out-of-order chunks before decoding and resets only explicitly', async () => {
+  it('repeats a lost ACK without mint access or resurrecting spent wallet funds', async () => {
     const s = setup();
     await s.receiver.receive(2, 'token');
+    setProofs([]);
     sdk.decode.mockClear();
+    sdk.states.mockRejectedValue(new Error('offline'));
     await s.receiver.receive(2, 'token');
-    await s.receiver.receive(1, 'token');
     expect(sdk.decode).not.toHaveBeenCalled();
-    expect(s.sent.slice(1)).toEqual([2, 1].map(chunkId => ({ type: 'payment_nack', chunkId, reason: 'duplicate_chunk_id' })));
+    expect(sdk.swap).toHaveBeenCalledTimes(1);
+    expect(s.sent).toEqual([0, 1].map(() => ({ type: 'payment_ack', chunkId: 2 })));
     expect(s.received()).toBe(9);
-    expect(getBalance()).toBe(9);
-    s.receiver.reset();
+    expect(getBalance()).toBe(0);
+  });
+
+  it('rejects a different token for the same chunk without contacting the mint', async () => {
+    const s = setup();
     await s.receiver.receive(0, 'token');
-    expect(s.received()).toBe(18);
+    await s.receiver.receive(0, 'other-token');
+    expect(sdk.swap).toHaveBeenCalledTimes(1);
+    expect(s.sent.at(-1)).toEqual({ type: 'payment_nack', chunkId: 0, reason: 'conflicting_chunk_token' });
+  });
+
+  it('keeps credit when sending an ACK fails and confirms a retransmission', async () => {
+    const sendMessage = vi.fn().mockImplementationOnce(() => { throw new Error('closed channel'); });
+    const onReceived = vi.fn();
+    const receiver = createCashuReceiver({ sendMessage, onReceived, onReady: () => {} });
+    await receiver.receive(0, 'token');
+    await receiver.receive(0, 'token');
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(onReceived).toHaveBeenCalledExactlyOnceWith(9);
+    expect(sdk.swap).toHaveBeenCalledTimes(1);
+    expect(getBalance()).toBe(9);
   });
 });

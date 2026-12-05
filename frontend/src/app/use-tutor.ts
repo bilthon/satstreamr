@@ -174,6 +174,7 @@ export function useTutor(room: RoomContext): RoomActions {
   }
 
   function sessionCreated(id: string, peerId: string, rejoinToken: string): void {
+    receiver.reset();
     state.sessionId = id;
     state.rateVisible = false;
     client.setSessionId(id);
@@ -263,7 +264,6 @@ export function useTutor(room: RoomContext): RoomActions {
     peer = services.createPeer();
     setupPeer();
     if (iceServers) peer.useIceServers(iceServers);
-    receiver.reset();
     dataChannel = null;
 
     try {
