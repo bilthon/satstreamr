@@ -15,4 +15,5 @@ export interface SessionState {
   /** Tutor only: the invite shown when the session was created, restored after a reload. */
   inviteUrl?: string;
   mediaSelection?: MediaSelection;
+  fundingEndsAt?: number | undefined;
 }

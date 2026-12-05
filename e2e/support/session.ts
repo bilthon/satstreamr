@@ -39,7 +39,6 @@ export async function joinStream(viewer: Page, invite: string, beforeAccept?: ()
   url.host = new URL(viewer.url()).host;
   await viewer.goto(url.href);
   await expect(viewer.getByRole('dialog', { name: "Here's what this stream costs" })).toBeVisible();
-  await expect(viewer.locator('#bar-balance')).toHaveText('1,000 S');
   await beforeAccept?.();
   await viewer.getByRole('button', { name: 'Join stream', exact: true }).click();
   await expect(viewer).toHaveURL(/\/app\/session\?session=/);

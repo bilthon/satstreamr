@@ -10,7 +10,7 @@
 
 import type { DataChannelMessage } from '../types/data-channel.js';
 
-const KNOWN_TYPES = new Set<string>(['token_payment', 'payment_ack', 'payment_nack', 'session_paused']);
+const KNOWN_TYPES = new Set<string>(['token_payment', 'payment_ack', 'payment_nack', 'session_paused', 'viewer_status']);
 
 export class DataChannel {
   private readonly channel: RTCDataChannel;
@@ -39,6 +39,11 @@ export class DataChannel {
         return;
       }
 
+      if (parsed.type === 'viewer_status') {
+        if (!('status' in parsed)) return;
+        if (parsed.status !== 'live' && parsed.status !== 'videoFrozen' && parsed.status !== 'outOfSats') return;
+        if (parsed.status === 'outOfSats' && (!('deadline' in parsed) || typeof parsed.deadline !== 'number' || !Number.isFinite(parsed.deadline))) return;
+      }
       const msg = parsed as DataChannelMessage;
       console.log('[datachannel] ←', msg);
       this.messageHandler?.(msg);

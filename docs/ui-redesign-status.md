@@ -11,6 +11,7 @@ The goal is to implement the local design reference at `design/reference/SPEC.md
 | Old invites | `/?join=` redirects to `/app?join=` and opens terms directly | `e2e/tests/redesign.spec.ts` |
 | Wallet | Native modal, Escape, focus containment, deposit, and withdrawal | `redesign.spec.ts`, `deposit.spec.ts`, `withdraw.spec.ts` |
 | Join top-up | A Lightning payment returns the viewer to terms with the credited balance | `e2e/tests/redesign.spec.ts` |
+| Exhausted balance | Both roles show the funding pause. The streamer disables outgoing tracks, the viewer can top up for 60 seconds, and both end if the deadline expires. A paid top-up prepares chunks and resumes the same stream. | `RoomApp.test.ts`, `e2e/tests/out-of-sats.spec.ts` |
 | Session top-up | The side panel accepts Lightning deposits without replacing the video. New chunks are prepared before further debits. Closing the panel does not abandon settlement. | `SessionTopup.test.ts`, `RoomApp.test.ts`, `e2e/tests/session-topup.spec.ts` |
 | Go live | Chosen terms create the session. Authorized media transfers in memory without a second camera request. Mic off omits audio. | `redesign.spec.ts`, `screen-share.spec.ts`, `stream.spec.ts` |
 | Paid session | Both browsers receive video, viewer balance decreases, streamer receives payments, and Leave stops media | `e2e/tests/stream.spec.ts` |
@@ -24,7 +25,7 @@ Browser evidence is under `.verify-evidence/`, including mobile and desktop scre
 ## Remaining work against the spec
 
 - Go live still displays a placeholder rather than a live preview before starting. Permission errors need source-specific copy and a real retry action.
-- Session interruptions need the complete state model from `states.html`, including frozen video, exhausted balance, reconnect failure, peer departure, and their grace periods.
+- Session interruptions still need mint recovery, reconnect failure after 30 seconds, and peer-departure behavior. Frozen-video feedback and the 60-second exhausted-balance recovery now work on both roles.
 - Extend interruption coverage to network faults and all recovery states. The video guard currently samples decoded-frame progress every 500 ms and detects a freeze after 2 seconds without progress. This is a detection bound, not instantaneous detection. Already-sent payments may still settle. The browser test removes the outgoing video track while leaving the payment channel open and checks that balances stay unchanged after detection.
 - Complete the session side panel, including payment recency, price details, and the ended-state wallet withdrawal action.
 - Match ceremony fade timing and sequencing to the spec. The inherited code still starts media alongside the ceremony.

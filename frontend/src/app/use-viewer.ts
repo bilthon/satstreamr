@@ -1,4 +1,5 @@
 import type { DataChannel } from '../lib/data-channel.js';
+import type { ViewerStatusMessage } from '../types/data-channel.js';
 import type { SendingSession } from '../payments/session-payments.js';
 import { MintMismatchError } from '../lib/mint-guard.js';
 import { saveSession, loadSession, updateSession, clearSession } from '../lib/session-storage.js';
@@ -28,6 +29,8 @@ export function useViewer(room: RoomContext): RoomActions {
   let signalingConnected = false;
   let walletReady = false;
   let preparing: Promise<number> | undefined;
+  let fundingTimer: ReturnType<typeof setInterval> | undefined;
+  let fundingDeadline: number | undefined;
   let totalSats = 0;
   let totalChunks = 0;
   let ended = false;
@@ -98,13 +101,57 @@ export function useViewer(room: RoomContext): RoomActions {
   let iceServers: RTCIceServer[] | undefined;
   const client = services.createClient();
 
+  function notifyStatus(message: ViewerStatusMessage): void {
+    if (!active() || !dataChannel?.isOpen) return;
+    dataChannel.sendMessage(message);
+  }
+
+  function clearFundingWait(): void {
+    clearInterval(fundingTimer);
+    fundingTimer = undefined;
+    fundingDeadline = undefined;
+    state.fundingRemaining = null;
+  }
+
+  function waitForFunds(): void {
+    if (fundingTimer !== undefined && fundingDeadline !== undefined) {
+      notifyStatus({ type: 'viewer_status', status: 'outOfSats', deadline: fundingDeadline });
+      return;
+    }
+    walletReady = false;
+    const savedDeadline = loadSession()?.fundingEndsAt;
+    const deadline = typeof savedDeadline === 'number' && Number.isFinite(savedDeadline)
+      ? Math.min(savedDeadline, Date.now() + 60_000) : Date.now() + 60_000;
+    fundingDeadline = deadline;
+    updateSession({ fundingEndsAt: deadline });
+    const tick = (): void => {
+      state.fundingRemaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      if (state.fundingRemaining === 0) {
+        if (sessionId !== null) client.send({ type: 'end_session', sessionId });
+        endSession();
+        client.disconnect();
+      }
+    };
+    fundingTimer = setInterval(tick, 1000);
+    notifyStatus({ type: 'viewer_status', status: 'outOfSats', deadline });
+    tick();
+  }
+
   async function preparePayments(): Promise<number> {
     if (preparing) return preparing;
     walletReady = false;
     preparing = payments.prepare(rate);
     try {
       const chunks = await preparing;
-      if (active()) walletReady = true;
+      if (active()) {
+        walletReady = true;
+        if (loadSession()?.fundingEndsAt !== undefined) {
+          clearFundingWait();
+          updateSession({ fundingEndsAt: undefined });
+          notifyStatus({ type: 'viewer_status', status: 'live' });
+          scheduler?.start();
+        }
+      }
       return chunks;
     } finally {
       preparing = undefined;
@@ -163,6 +210,7 @@ export function useViewer(room: RoomContext): RoomActions {
 
   function endSession(): void {
     ended = true;
+    clearFundingWait();
     scheduler?.stop();
     stopCountdown();
     enterPhase('normal');
@@ -205,7 +253,10 @@ export function useViewer(room: RoomContext): RoomActions {
     const owner = peer;
     wireSharedPeerHandlers(peer, () => sessionId, client, ui.setStatus, room.remoteVideo());
     const delivery = observeVideoDelivery(peer.getPeerConnection(), status => {
-      if (active() && owner === peer) state.videoDelivery = status;
+      if (active() && owner === peer) {
+        state.videoDelivery = status;
+        if (state.fundingRemaining === null) notifyStatus({ type: 'viewer_status', status: status === 'live' ? 'live' : 'videoFrozen' });
+      }
     });
     videoDelivery = delivery;
     peer.onDataChannel = event => {
@@ -248,14 +299,8 @@ export function useViewer(room: RoomContext): RoomActions {
         });
         scheduler.onBudgetExhausted(() => {
           if (!active()) return;
-          ui.showError('Budget exhausted — session ended');
           stopCountdown();
-          scheduler?.stop();
-          releaseChannel();
-          stopMedia();
-          ended = true;
-          room.showSummary(totalSats, totalChunks);
-          client.disconnect();
+          waitForFunds();
         });
         scheduler.onPaymentFailure(reason => {
           if (!active()) return;
@@ -272,7 +317,8 @@ export function useViewer(room: RoomContext): RoomActions {
           room.later(() => { state.chunkPulse = false; }, 500);
           state.paused = false;
         });
-        scheduler.start();
+        if (saved?.fundingEndsAt !== undefined || (walletReady && payments.getBalance() < rate)) waitForFunds();
+        else scheduler.start();
       };
       raw.onclose = () => {
         // A replaced peer's channel can close after the new one opened; leave the new one alone.
@@ -370,6 +416,7 @@ export function useViewer(room: RoomContext): RoomActions {
         chunkCount: same ? existing.chunkCount ?? 0 : 0,
         totalSatsPaid: same ? existing.totalSatsPaid ?? 0 : 0,
         ...(same && typeof existing.freeEndsAt === 'number' ? { freeEndsAt: existing.freeEndsAt } : {}),
+        ...(same && typeof existing.fundingEndsAt === 'number' ? { fundingEndsAt: existing.fundingEndsAt } : {}),
       });
       ui.setStatus('joining session…');
       void startMedia();
@@ -429,7 +476,9 @@ export function useViewer(room: RoomContext): RoomActions {
           void preparePayments().then(() => {
             if (active() && !tutorOfferArrived) ui.setStatus('wallet ready — waiting for tutor…');
           }).catch(error => {
-            if (active()) ui.showError(`Pre-split failed: ${error instanceof Error ? error.message : String(error)}`);
+            if (!active()) return;
+            if (payments.getBalance() < rate) waitForFunds();
+            else ui.showError(`Pre-split failed: ${error instanceof Error ? error.message : String(error)}`);
           });
         });
         break;
@@ -458,6 +507,7 @@ export function useViewer(room: RoomContext): RoomActions {
     decide(false);
     for (const finish of mediaWaits) finish();
     stopCountdown();
+    clearFundingWait();
     releaseChannel();
     stopMedia();
     client.disconnect();

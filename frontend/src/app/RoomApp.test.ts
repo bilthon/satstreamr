@@ -49,7 +49,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
     onBudgetExhausted: (fn: typeof exhausted) => { exhausted = fn; },
     onChunkPaid: (fn: typeof paid) => { paid = fn; },
   };
-  const channel = { sendMessage: vi.fn(), onMessage: (fn: typeof channelMessage) => { channelMessage = fn; } };
+  const channel = { isOpen: true, sendMessage: vi.fn(), onMessage: (fn: typeof channelMessage) => { channelMessage = fn; } };
   const stopTrack = vi.fn();
   const stream = { getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream;
   const receiver = { receive: vi.fn(), reset: vi.fn() };
@@ -135,6 +135,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
     reconnected: () => reconnected(),
     message: (msg: SignalingMessage) => message(msg),
     balance: (value: number) => balanceChanged(value),
+    setWalletBalance(value: number) { balance = value; balanceChanged(value); },
     fail: (reason: string) => paymentFailure(reason),
     exhaust: () => exhausted(),
     paid: (id: number, total: number, remaining: number) => paid(id, total, remaining),
@@ -609,18 +610,77 @@ it('restores viewer counters, updates budget, pauses/reconnects and releases cha
   expect(h.client.disconnect).toHaveBeenCalled();
 });
 
-it('ends an exhausted viewer session and stops media/scheduling', async () => {
+it('does not mistake temporarily reserved preparation funds for an exhausted wallet', async () => {
+  const h = harness('?session=demo');
+  let prepared!: (chunks: number) => void;
+  vi.mocked(h.services.sender.prepare).mockReturnValueOnce(new Promise(resolve => { prepared = resolve; }));
+  await acceptViewer(h);
+  h.setWalletBalance(0);
+  h.openChannel();
+  await flush();
+  expect(root.querySelector('#out-of-sats-overlay')).toBeNull();
+  expect(h.canPay()).toBe(false);
+  h.setWalletBalance(20);
+  prepared(10);
+  await flush();
+  expect(h.canPay()).toBe(true);
+  expect(loadSession()?.fundingEndsAt).toBeUndefined();
+});
+
+it('gives an exhausted viewer 60 seconds to top up before ending', async () => {
+  vi.useFakeTimers();
   const h = harness('?session=demo');
   await acceptViewer(h);
   h.openChannel();
   h.exhaust();
   await flush();
-  expect(el('error').textContent).toBe('Budget exhausted — session ended');
+  expect(el('out-of-sats-overlay').textContent).toContain('Top up within 60 s');
+  expect(el('session-summary-overlay').classList.contains('visible')).toBe(false);
+  expect(h.stopTrack).not.toHaveBeenCalled();
+  expect(h.canPay()).toBe(false);
+  expect(h.channel.sendMessage).toHaveBeenCalledWith({ type: 'viewer_status', status: 'outOfSats', deadline: Date.now() + 60_000 });
+  await vi.advanceTimersByTimeAsync(60_000);
+  await flush();
   expect(el('session-summary-overlay').classList.contains('visible')).toBe(true);
   expect(h.scheduler.stop).toHaveBeenCalled();
   expect(h.unsubscribe).toHaveBeenCalled();
   expect(h.stopTrack).toHaveBeenCalled();
   expect(h.client.disconnect).toHaveBeenCalled();
+});
+
+it('resumes an exhausted session after a top-up and cancels the grace deadline', async () => {
+  vi.useFakeTimers();
+  const h = harness('?session=demo');
+  await acceptViewer(h);
+  h.openChannel();
+  h.exhaust();
+  await flush();
+  await click('session-topup-btn');
+  [...el('session-topup').querySelectorAll('button')].find(button => button.textContent === 'Get invoice')!.click();
+  await flush();
+  expect(root.querySelector('#out-of-sats-overlay')).toBeNull();
+  expect(h.channel.sendMessage).toHaveBeenCalledWith({ type: 'viewer_status', status: 'live' });
+  expect(h.scheduler.start).toHaveBeenCalledTimes(2);
+  expect(h.canPay()).toBe(true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(el('session-summary-overlay').classList.contains('visible')).toBe(false);
+  expect(loadSession()?.fundingEndsAt).toBeUndefined();
+});
+
+it('shows the viewer funding deadline to the streamer and clears it on recovery', async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  h.connect(); h.message(created);
+  await flush();
+  h.openChannel();
+  h.channelMessage({ type: 'viewer_status', status: 'outOfSats', deadline: Date.now() + 60_000 });
+  await flush();
+  expect(el('out-of-sats-overlay').textContent).toContain('Your viewer ran out of sats');
+  h.channelMessage({ type: 'viewer_status', status: 'live' });
+  await flush();
+  expect(root.querySelector('#out-of-sats-overlay')).toBeNull();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(el('session-summary-overlay').classList.contains('visible')).toBe(false);
 });
 
 it('stops media that resolves after unmount without preparing a new session', async () => {

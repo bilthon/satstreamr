@@ -25,6 +25,7 @@ export function useTutor(room: RoomContext): RoomActions {
   let totalChunks = 0;
   let elapsedTimer: ReturnType<typeof setInterval> | undefined;
   let invoiceTimer: ReturnType<typeof setInterval> | undefined;
+  let fundingTimer: ReturnType<typeof setInterval> | undefined;
   let cashOut: CashOut | undefined;
   let finishGoLive: (() => void) | undefined;
 
@@ -50,6 +51,16 @@ export function useTutor(room: RoomContext): RoomActions {
     },
     onReady() { if (active()) state.paused = false; },
   });
+
+  function clearFundingWait(): void {
+    clearInterval(fundingTimer);
+    fundingTimer = undefined;
+    state.fundingRemaining = null;
+  }
+
+  function setStreamEnabled(enabled: boolean): void {
+    localStream?.getTracks().forEach(track => { track.enabled = enabled; });
+  }
 
   function stopElapsed(): void {
     clearInterval(elapsedTimer);
@@ -102,6 +113,7 @@ export function useTutor(room: RoomContext): RoomActions {
     finishGoLive?.();
     state.goLive = false;
     state.mediaRecovery = { kind: 'idle' };
+    clearFundingWait();
     state.exitVisible = false;
     if (!state.summaryVisible) {
       room.showSummary(totalSats, totalChunks);
@@ -194,6 +206,7 @@ export function useTutor(room: RoomContext): RoomActions {
       }
       room.showStats();
       state.paused = false;
+      state.videoDelivery = 'live';
 
       event.channel.onclose = () => {
         ui.setDcStatus('closed');
@@ -201,6 +214,29 @@ export function useTutor(room: RoomContext): RoomActions {
       };
       dataChannel.onMessage(message => {
         if (!active()) return;
+        if (message.type === 'viewer_status') {
+          if (message.status === 'outOfSats') {
+            clearFundingWait();
+            setStreamEnabled(false);
+            const deadline = Math.min(message.deadline, Date.now() + 60_000);
+            const tick = (): void => {
+              state.fundingRemaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+              if (state.fundingRemaining === 0) {
+                if (state.sessionId !== null) client.send({ type: 'end_session', sessionId: state.sessionId });
+                endSession();
+              }
+            };
+            fundingTimer = setInterval(tick, 1000);
+            tick();
+          } else {
+            if (message.status === 'live') {
+              clearFundingWait();
+              setStreamEnabled(true);
+            }
+            state.videoDelivery = message.status === 'live' ? 'live' : 'frozen';
+          }
+          return;
+        }
         if (message.type === 'session_paused') {
           state.paused = true;
           return;
@@ -437,6 +473,7 @@ export function useTutor(room: RoomContext): RoomActions {
     ended = true;
     stopElapsed();
     clearInvoiceCountdown();
+    clearFundingWait();
     finishGoLive?.();
     stopMedia();
     client.disconnect();

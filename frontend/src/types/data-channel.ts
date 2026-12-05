@@ -27,8 +27,13 @@ export type SessionPausedMessage = {
   reason: string;
 };
 
+export type ViewerStatusMessage =
+  | { type: 'viewer_status'; status: 'live' | 'videoFrozen' }
+  | { type: 'viewer_status'; status: 'outOfSats'; deadline: number };
+
 export type DataChannelMessage =
   | TokenPaymentMessage
   | PaymentAckMessage
   | PaymentNackMessage
-  | SessionPausedMessage;
+  | SessionPausedMessage
+  | ViewerStatusMessage;

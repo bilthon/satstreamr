@@ -70,6 +70,7 @@ function createState(search: string) {
     paused: false,
     lowFunds: 'normal' as 'normal' | 'warning' | 'countdown',
     countdown: null as number | null,
+    fundingRemaining: null as number | null,
     goLive: false,
     goLiveDigit: null as number | null,
     goLiveLabel: false,
