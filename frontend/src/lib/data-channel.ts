@@ -10,7 +10,7 @@
 
 import type { DataChannelMessage } from '../types/data-channel.js';
 
-const KNOWN_TYPES = new Set<string>(['token_payment', 'payment_ack', 'payment_nack', 'payment_pending', 'session_paused', 'viewer_status']);
+const KNOWN_TYPES = new Set<string>(['token_payment', 'payment_ack', 'payment_nack', 'payment_pending', 'session_paused', 'viewer_status', 'mint_status']);
 
 export class DataChannel {
   private readonly channel: RTCDataChannel;
@@ -43,6 +43,10 @@ export class DataChannel {
         if (!('chunkId' in parsed) || typeof parsed.chunkId !== 'number' || !Number.isSafeInteger(parsed.chunkId) || parsed.chunkId < 0) return;
         if (parsed.type === 'token_payment' && (!('encodedToken' in parsed) || typeof parsed.encodedToken !== 'string')) return;
         if ((parsed.type === 'payment_pending' || parsed.type === 'payment_nack') && (!('reason' in parsed) || typeof parsed.reason !== 'string')) return;
+      }
+      if (parsed.type === 'mint_status') {
+        if (!('chunkId' in parsed) || typeof parsed.chunkId !== 'number' || !Number.isSafeInteger(parsed.chunkId) || parsed.chunkId < 0) return;
+        if (!('deadline' in parsed) || (parsed.deadline !== null && (typeof parsed.deadline !== 'number' || !Number.isFinite(parsed.deadline)))) return;
       }
       if (parsed.type === 'viewer_status') {
         if (!('status' in parsed)) return;

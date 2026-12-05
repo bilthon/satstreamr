@@ -25,6 +25,16 @@ The receiver shares concurrent attempts for the same chunk and token. A credited
 
 On retry, the receiver asks `/v1/restore` for those exact outputs. Complete matching signatures recover the proofs. If no signatures are available, every input must be unspent before another swap uses the same outputs. Partial restoration, pending inputs, spent inputs without recoverable outputs, and storage failures leave the payment unresolved. None of these cases refunds the viewer or creates a replacement payment.
 
+## Video grace period
+
+The streamer starts a fixed 30-second deadline on the first pending receipt reply. Video and audio continue during this grace period. Both participants see a countdown in the side panel, outside the video.
+
+The deadline belongs to that payment chunk. Retries do not extend it. The streamer saves it with session membership and publishes it on the payment channel. Reloading restores the original deadline before attaching camera or screen tracks.
+
+At expiry, the streamer disables its outgoing media tracks. This sends black video and silent audio without closing the payment channel or stopping capture. Browser timer throttling can delay enforcement until the next timer callback. Both participants show the video-paused state.
+
+Confirmation of that chunk clears the deadline and enables media again, unless the separate exhausted-balance pause still applies. An older chunk's confirmation does not clear the current grace period. The existing payment retry loop keeps running with media disabled. The next new payment waits the normal interval; missed intervals are not billed.
+
 ## Limits
 
 - This retains the existing single-writer wallet assumption. Concurrent wallet mutations from multiple tabs on the same origin are not serialized. A `localStorage` write is atomic, but a read-modify-write across tabs is not a transaction.
@@ -32,10 +42,9 @@ On retry, the receiver asks `/v1/restore` for those exact outputs. Complete matc
 - Confirmed receipts remain stored to prevent old retries from crediting spent funds again. Retention and export controls are not implemented. A storage quota failure pauses settlement without discarding its existing recovery data.
 - An ended session does not yet have a wallet UI for reconciling abandoned pending payments. Their records remain stored.
 - The receiver still supports one viewer per session. Multiple viewers require a participant identifier in the receipt key.
-- The 30-second mint-outage video grace policy is not implemented by this change. Payment recovery and the existing paused-payment banner work independently of that policy.
 
 ## Verification
 
 `frontend/src/payments/session-payments.test.ts` covers receiver recreation, lost mint responses, hung requests, storage failures, mixed input states, zero-balance sender recovery, and duplicate receipts. `payment-scheduler.test.ts` covers retries and failed confirmation persistence.
 
-`e2e/tests/payment-recovery.spec.ts` uses the isolated regtest mint. It drops an ACK, blocks mint requests, and discards a successful swap response before reloading both participants. The assertions check wallet balances and the number of swaps. Evidence is under `.verify-evidence/payment-recovery/`.
+`e2e/tests/payment-recovery.spec.ts` uses the isolated regtest mint. It drops an ACK, blocks mint requests, and discards a successful swap response before reloading both participants. The assertions check wallet balances and the number of swaps. A prolonged outage also checks actual media track state, reload during grace, recovery with the payment channel still open, and the next regular debit without catch-up charges. Evidence is under `.verify-evidence/payment-recovery/`.

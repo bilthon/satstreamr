@@ -1,6 +1,7 @@
 import type { CashOut, CashOutQuote } from '../payments/session-payments.js';
 import type { DataChannel } from '../lib/data-channel.js';
-import { saveSession, loadSession, clearSession, loadStreamTerms, clearStreamTerms } from '../lib/session-storage.js';
+import { saveSession, loadSession, updateSession, clearSession, loadStreamTerms, clearStreamTerms } from '../lib/session-storage.js';
+import type { MintGrace } from '../types/session.js';
 import { createInviteUrl } from '../lib/session-invite.js';
 import { wireSharedPeerHandlers } from '../lib/peer-setup.js';
 import { playTipSound } from '../lib/tip-sound.js';
@@ -25,12 +26,17 @@ export function useTutor(room: RoomContext): RoomActions {
   let elapsedTimer: ReturnType<typeof setInterval> | undefined;
   let invoiceTimer: ReturnType<typeof setInterval> | undefined;
   let fundingTimer: ReturnType<typeof setInterval> | undefined;
+  let mintGrace: MintGrace | null = null;
   let cashOut: CashOut | undefined;
   let finishGoLive: (() => void) | undefined;
 
   const active = (): boolean => room.alive() && !ended;
   const receiver = services.createReceiver({
     sendMessage(message) {
+      if (active()) {
+        if (message.type === 'payment_pending') beginMintGrace(message.chunkId);
+        if (message.type === 'payment_ack') finishMintGrace(message.chunkId);
+      }
       if (room.alive()) dataChannel!.sendMessage(message);
     },
     onReceived(amount) {
@@ -51,8 +57,32 @@ export function useTutor(room: RoomContext): RoomActions {
       totalChunks = chunks;
       state.satsReceived = amount;
     },
-    onReady() { if (active()) state.paused = false; },
+    onReady() { if (active() && mintGrace === null) state.paused = false; },
   });
+
+  function publishMintGrace(chunkId: number): void {
+    if (dataChannel?.isOpen) dataChannel.sendMessage({ type: 'mint_status', chunkId, deadline: mintGrace?.deadline ?? null });
+  }
+
+  function beginMintGrace(chunkId: number, deadline = Date.now() + 30_000): void {
+    if (mintGrace === null) {
+      mintGrace = { chunkId, deadline };
+      state.paused = true;
+      room.setMintDeadline(deadline, () => setStreamEnabled(false));
+    }
+    updateSession({ mintGrace });
+    publishMintGrace(mintGrace.chunkId);
+  }
+
+  function finishMintGrace(chunkId: number): void {
+    if (mintGrace?.chunkId !== chunkId) return;
+    updateSession({ mintGrace: undefined });
+    mintGrace = null;
+    room.setMintDeadline(null);
+    state.paused = false;
+    setStreamEnabled(true);
+    publishMintGrace(chunkId);
+  }
 
   function clearFundingWait(): void {
     clearInterval(fundingTimer);
@@ -61,7 +91,8 @@ export function useTutor(room: RoomContext): RoomActions {
   }
 
   function setStreamEnabled(enabled: boolean): void {
-    localStream?.getTracks().forEach(track => { track.enabled = enabled; });
+    const allowed = enabled && state.fundingRemaining === null && state.mintRecovery.kind !== 'paused';
+    localStream?.getTracks().forEach(track => { track.enabled = allowed; });
   }
 
   function stopElapsed(): void {
@@ -96,6 +127,7 @@ export function useTutor(room: RoomContext): RoomActions {
         return;
       }
       localStream = stream;
+      setStreamEnabled(true);
       const video = room.localVideo();
       if (video) video.srcObject = stream;
       state.mediaRecovery = { kind: 'idle' };
@@ -176,6 +208,8 @@ export function useTutor(room: RoomContext): RoomActions {
   }
 
   function sessionCreated(id: string, peerId: string, rejoinToken: string): void {
+    mintGrace = null;
+    room.setMintDeadline(null);
     receiver.reset(id);
     state.sessionId = id;
     state.rateVisible = false;
@@ -208,8 +242,9 @@ export function useTutor(room: RoomContext): RoomActions {
         elapsedTimer = setInterval(() => { state.elapsed = formatElapsed(room.elapsedSeconds()); }, 1000);
       }
       room.showStats();
-      state.paused = false;
+      state.paused = mintGrace !== null;
       state.videoDelivery = 'live';
+      if (mintGrace) publishMintGrace(mintGrace.chunkId);
 
       event.channel.onclose = () => {
         ui.setDcStatus('closed');
@@ -454,9 +489,12 @@ export function useTutor(room: RoomContext): RoomActions {
         client.setSessionId(message.sessionId);
         client.setPeerId(message.peerId);
         client.setRejoinToken(message.rejoinToken);
-        const inviteUrl = loadSession()?.inviteUrl;
+        const saved = loadSession();
+        const inviteUrl = saved?.inviteUrl;
         saveSession({ sessionId: message.sessionId, peerId: message.peerId, role: 'tutor', chunkCount: totalChunks, totalSatsPaid: totalSats, rejoinToken: message.rejoinToken, mediaSelection,
-          ...(inviteUrl !== undefined ? { inviteUrl } : {}) });
+          ...(inviteUrl !== undefined ? { inviteUrl } : {}),
+          ...(saved?.mintGrace !== undefined ? { mintGrace: saved.mintGrace } : {}) });
+        if (saved?.mintGrace) beginMintGrace(saved.mintGrace.chunkId, saved.mintGrace.deadline);
         state.rateVisible = false;
         state.exitVisible = true;
         if (inviteUrl !== undefined) {

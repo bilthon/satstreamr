@@ -51,7 +51,8 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
   };
   const channel = { isOpen: true, sendMessage: vi.fn(), onMessage: (fn: typeof channelMessage) => { channelMessage = fn; } };
   const stopTrack = vi.fn();
-  const stream = { getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream;
+  const track = { stop: stopTrack, enabled: true };
+  const stream = { getTracks: () => [track] } as unknown as MediaStream;
   const receiver = { receive: vi.fn(), reset: vi.fn() };
   const quote = { amount: 10, feeReserve: 2, inputFee: 1, pay: vi.fn().mockResolvedValue({ paid: true, changeSats: 1 }) };
   const cashOut = {
@@ -115,7 +116,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
       hasPendingPayment: () => false,
       onBalanceChange: vi.fn(fn => { balanceChanged = fn; return unsubscribe; }),
       prepare: vi.fn<(amount: number) => Promise<number>>().mockResolvedValue(10),
-      createSession: vi.fn((_transport, options) => { sessionOptions = options; return scheduler; }),
+      createSession: vi.fn((transport, options) => { transport.onMessage(() => {}); sessionOptions = options; return scheduler; }),
     },
     createReceiver: vi.fn(callbacks => { receipt = callbacks; return receiver; }),
     validateMint: vi.fn(), mintUrl: 'https://mint.test', isDev: true,
@@ -128,7 +129,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
   if (peer === undefined) throw new Error('peer was not created');
   const roomPeer = peer;
   return {
-    services, client, peer: roomPeer, peers, send, stream, stopTrack, scheduler, unsubscribe, receiver, cashOut, quote, channel,
+    services, client, peer: roomPeer, peers, send, stream, track, stopTrack, scheduler, unsubscribe, receiver, cashOut, quote, channel,
     receipt: () => receipt,
     connect: () => connected(),
     disconnecting: () => disconnecting(),
@@ -688,6 +689,82 @@ it('resumes an exhausted session after a top-up and cancels the grace deadline',
   await vi.advanceTimersByTimeAsync(60_000);
   expect(el('session-summary-overlay').classList.contains('visible')).toBe(false);
   expect(loadSession()?.fundingEndsAt).toBeUndefined();
+});
+
+it('keeps media for 30 seconds of mint grace, does not extend it on retries, and resumes only for the pending chunk', async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  h.connect(); h.message(created); await flush(); h.openChannel();
+  const pending: DataChannelMessage = { type: 'payment_pending', chunkId: 4, reason: 'offline' };
+  h.receipt().sendMessage(pending); await flush();
+  const deadline = Date.now() + 30_000;
+  expect(loadSession()?.mintGrace).toEqual({ chunkId: 4, deadline });
+  expect(el('mint-grace-status').textContent).toContain('Video pauses in 30 s');
+  expect(el('payment-paused-banner').classList.contains('visible')).toBe(false);
+  await vi.advanceTimersByTimeAsync(20_000);
+  h.receipt().sendMessage(pending);
+  h.receipt().sendMessage({ type: 'payment_ack', chunkId: 3 });
+  h.receipt().onReady();
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(h.track.enabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(1); await flush();
+  expect(h.track.enabled).toBe(false);
+  expect(el('payment-paused-banner').textContent).toContain('Video paused');
+  expect(loadSession()?.mintGrace?.deadline).toBe(deadline);
+  h.channelMessage({ type: 'viewer_status', status: 'live' });
+  expect(h.track.enabled).toBe(false);
+  h.receipt().sendMessage({ type: 'payment_ack', chunkId: 4 }); await flush();
+  expect(h.track.enabled).toBe(true);
+  expect(loadSession()?.mintGrace).toBeUndefined();
+  expect(el('payment-paused-banner').classList.contains('visible')).toBe(false);
+  expect(h.stopTrack).not.toHaveBeenCalled();
+});
+
+it('cancels mint expiry on early confirmation and preserves a separate funding pause', async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  h.connect(); h.message(created); await flush(); h.openChannel();
+  h.receipt().sendMessage({ type: 'payment_pending', chunkId: 0, reason: 'offline' });
+  await vi.advanceTimersByTimeAsync(5_000);
+  h.channelMessage({ type: 'viewer_status', status: 'outOfSats', deadline: Date.now() + 60_000 });
+  h.receipt().sendMessage({ type: 'payment_ack', chunkId: 0 });
+  expect(h.track.enabled).toBe(false);
+  h.channelMessage({ type: 'viewer_status', status: 'live' });
+  expect(h.track.enabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(30_000); await flush();
+  expect(h.track.enabled).toBe(true);
+  expect(root.querySelector('#mint-grace-status')).toBeNull();
+});
+
+it('restores an expired mint grace before attaching reacquired media and publishes it on reconnect', async () => {
+  vi.useFakeTimers();
+  const mintGrace = { chunkId: 2, deadline: Date.now() - 1000 };
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', role: 'tutor', chunkCount: 2, totalSatsPaid: 2, mintGrace });
+  const h = harness(); h.connect();
+  h.message({ type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'token', bufferedCount: 0 });
+  await flush(); h.openChannel();
+  expect(h.track.enabled).toBe(false);
+  expect(loadSession()?.mintGrace).toEqual(mintGrace);
+  expect(h.channel.sendMessage).toHaveBeenCalledWith({ type: 'mint_status', ...mintGrace });
+  h.receipt().sendMessage({ type: 'payment_ack', chunkId: 2 });
+  expect(h.track.enabled).toBe(true);
+});
+
+it('shows the streamer mint deadline to the viewer without stopping payment recovery', async () => {
+  vi.useFakeTimers();
+  const h = harness('?session=demo'); await acceptViewer(h); h.openChannel();
+  const deadline = Date.now() + 30_000;
+  h.channelMessage({ type: 'mint_status', chunkId: 2, deadline }); await flush();
+  expect(el('mint-grace-status').textContent).toContain('30 s');
+  await vi.advanceTimersByTimeAsync(30_000); await flush();
+  expect(el('payment-paused-banner').textContent).toContain('Video paused');
+  expect(h.scheduler.stop).not.toHaveBeenCalled();
+  h.channelMessage({ type: 'mint_status', chunkId: 1, deadline: null }); await flush();
+  expect(el('payment-paused-banner').textContent).toContain('Video paused');
+  h.channelMessage({ type: 'mint_status', chunkId: 2, deadline: null });
+  h.paid(2, 6, 14); await flush();
+  expect(el('payment-paused-banner').classList.contains('visible')).toBe(false);
+  expect(root.querySelector('#mint-grace-status')).toBeNull();
 });
 
 it('shows the viewer funding deadline to the streamer and clears it on recovery', async () => {

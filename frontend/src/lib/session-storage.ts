@@ -1,4 +1,4 @@
-import type { SessionState } from '../types/session.js';
+import type { MintGrace, SessionState } from '../types/session.js';
 import { isMediaSelection } from './media-capture.js';
 import { INTERVALS, FREE_PREVIEWS, type StreamTerms } from './stream-terms.js';
 
@@ -9,12 +9,19 @@ export function saveSession(state: SessionState): void {
   sessionStorage.setItem(SESSION_KEY, JSON.stringify(state));
 }
 
+function isMintGrace(value: unknown): value is MintGrace {
+  return value !== null && typeof value === 'object' && 'chunkId' in value && 'deadline' in value
+    && typeof value.chunkId === 'number' && Number.isSafeInteger(value.chunkId) && value.chunkId >= 0
+    && typeof value.deadline === 'number' && Number.isFinite(value.deadline);
+}
+
 export function loadSession(): SessionState | null {
   const raw = sessionStorage.getItem(SESSION_KEY);
   if (raw === null) return null;
   try {
     const saved = JSON.parse(raw) as SessionState;
     if (saved.mediaSelection !== undefined && !isMediaSelection(saved.mediaSelection)) return null;
+    if (saved.mintGrace !== undefined && !isMintGrace(saved.mintGrace)) return null;
     return saved;
   } catch {
     return null;

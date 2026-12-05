@@ -98,10 +98,10 @@ const tipSoundChoice = computed({
           </div>
         </div>
 
-        <div id="payment-paused-banner" class="stage-overlay" :class="{ visible: r.paused }" role="alert">
+        <div id="payment-paused-banner" class="stage-overlay" :class="{ visible: r.paused && r.mintRecovery.kind !== 'grace' && !r.summaryVisible }" role="alert">
           <div class="stage-card">
-            <strong style="font-size: 20px">Payments paused</strong>
-            <p class="muted">The mint did not confirm the last payment, so charging has stopped.</p>
+            <strong style="font-size: 20px">{{ r.mintRecovery.kind === 'paused' ? 'Video paused' : 'Payments paused' }}</strong>
+            <p class="muted">{{ r.mintRecovery.kind === 'paused' ? 'The mint has not confirmed the payment. Retrying the same payment; video will resume after confirmation.' : 'The mint did not confirm the last payment, so charging has stopped.' }}</p>
           </div>
         </div>
 
@@ -170,6 +170,11 @@ const tipSoundChoice = computed({
     </div>
 
     <aside class="stack gap-16" style="flex: 1 1 340px">
+      <section v-if="r.mintRecovery.kind === 'grace' && r.fundingRemaining === null && !r.summaryVisible" id="mint-grace-status" class="card orange stack gap-8">
+        <h2 class="small">Payments paused</h2>
+        <p role="status" class="small muted">The mint has not confirmed the payment. Video continues while we retry. No new payments are being sent.</p>
+        <p role="timer" aria-live="off" class="mono small">Video pauses in {{ r.mintRecovery.remaining }} s.</p>
+      </section>
       <section id="rate-config" class="card orange stack gap-16" v-show="r.rateVisible">
         <h2 style="font-size: 22px">Set your price</h2>
         <p class="small muted">Or set this on Go live before opening the session. These terms are fixed once the session starts.</p>

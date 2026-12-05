@@ -33,6 +33,7 @@ export function useViewer(room: RoomContext): RoomActions {
   let fundingDeadline: number | undefined;
   let totalSats = 0;
   let totalChunks = 0;
+  let latestMintChunk = -1;
   let ended = false;
   let countdownTimer: ReturnType<typeof setInterval> | undefined;
   let unsubscribeBalance: (() => void) | undefined;
@@ -289,7 +290,18 @@ export function useViewer(room: RoomContext): RoomActions {
         unsubscribeBalance = payments.onBalanceChange(updateBudget);
 
         if (sessionId === null) return;
-        scheduler = payments.createSession(dataChannel, {
+        const channel = dataChannel;
+        scheduler = payments.createSession({
+          sendMessage: message => channel.sendMessage(message),
+          onMessage: handler => channel.onMessage(message => {
+            if (active() && owner === peer && message.type === 'mint_status' && message.chunkId >= latestMintChunk) {
+              latestMintChunk = message.chunkId;
+              room.setMintDeadline(message.deadline);
+              if (message.deadline !== null) state.paused = true;
+            }
+            handler(message);
+          }),
+        }, {
           sessionId,
           canPay: () => active() && walletReady && owner === peer && signalingConnected && raw.readyState === 'open' && delivery.canPay(),
           intervalSecs: interval,
@@ -323,6 +335,7 @@ export function useViewer(room: RoomContext): RoomActions {
           room.later(() => { state.chunkPulse = false; }, 500);
           if (state.paused) state.error = '';
           state.paused = false;
+          room.setMintDeadline(null);
           if (!walletReady && payments.getBalance() >= rate) {
             void preparePayments().catch(() => { if (active()) ui.showError('Payment settled. Wallet preparation needs a retry.'); });
           }

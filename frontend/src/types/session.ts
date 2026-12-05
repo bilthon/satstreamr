@@ -2,6 +2,11 @@ import type { MediaSelection } from '../lib/media-capture.js';
 
 export type Role = 'tutor' | 'viewer';
 
+export interface MintGrace {
+  chunkId: number;
+  deadline: number;
+}
+
 export interface SessionState {
   sessionId: string;
   peerId: string;
@@ -16,4 +21,5 @@ export interface SessionState {
   inviteUrl?: string;
   mediaSelection?: MediaSelection;
   fundingEndsAt?: number | undefined;
+  mintGrace?: MintGrace | undefined;
 }

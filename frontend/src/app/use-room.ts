@@ -28,6 +28,8 @@ export interface RoomServices {
   navigate(url: string): void;
 }
 
+type MintRecovery = { kind: 'idle' } | { kind: 'grace'; remaining: number } | { kind: 'paused' };
+
 type MediaRecovery = { kind: 'idle' | 'required' | 'requesting' } | { kind: 'failed'; message: string };
 
 function createState(search: string) {
@@ -68,6 +70,7 @@ function createState(search: string) {
     freeRemaining: 0,
     exitVisible: false,
     paused: false,
+    mintRecovery: ref<MintRecovery>({ kind: 'idle' }),
     lowFunds: 'normal' as 'normal' | 'warning' | 'countdown',
     countdown: null as number | null,
     fundingRemaining: null as number | null,
@@ -133,6 +136,7 @@ export interface RoomContext {
   showStats(initialBudget?: number): void;
   showFreePreview(endsAt: number, totalSecs: number): void;
   showSummary(sats: number, chunks: number): void;
+  setMintDeadline(deadline: number | null, onExpired?: () => void): void;
   getRate(): { rateSatsPerInterval: number; intervalSeconds: number; freeSeconds: number };
 }
 
@@ -150,6 +154,8 @@ export function useRoom(services: RoomServices, search: string) {
   const cleanups: (() => void)[] = [];
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let previewTimer: ReturnType<typeof setInterval> | undefined;
+  let mintTimer: ReturnType<typeof setTimeout> | undefined;
+  cleanups.push(() => clearTimeout(mintTimer));
   let actions: RoomActions | undefined;
 
   const ui: SessionUI = {
@@ -216,8 +222,21 @@ export function useRoom(services: RoomServices, search: string) {
       tick();
       previewTimer = setInterval(tick, 1000);
     },
+    setMintDeadline(deadline, onExpired) {
+      clearTimeout(mintTimer);
+      if (deadline === null) { state.mintRecovery = { kind: 'idle' }; return; }
+      const tick = (): void => {
+        if (!alive || state.summaryVisible) return;
+        const remaining = Math.max(0, deadline - Date.now());
+        state.mintRecovery = remaining > 0 ? { kind: 'grace', remaining: Math.ceil(remaining / 1000) } : { kind: 'paused' };
+        if (remaining === 0) onExpired?.();
+        else mintTimer = setTimeout(tick, Math.min(1000, remaining));
+      };
+      tick();
+    },
     showSummary(sats, chunks) {
       if (!alive || state.summaryVisible) return;
+      context.setMintDeadline(null);
       const elapsed = context.elapsedSeconds();
       // Exactly one history record per summary, with the existing key/schema.
       if (state.sessionId !== null) {

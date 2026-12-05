@@ -33,6 +33,12 @@ export type SessionPausedMessage = {
   reason: string;
 };
 
+export type MintStatusMessage = {
+  type: 'mint_status';
+  chunkId: number;
+  deadline: number | null;
+};
+
 export type ViewerStatusMessage =
   | { type: 'viewer_status'; status: 'live' | 'videoFrozen' }
   | { type: 'viewer_status'; status: 'outOfSats'; deadline: number };
@@ -43,4 +49,5 @@ export type DataChannelMessage =
   | PaymentNackMessage
   | PaymentPendingMessage
   | SessionPausedMessage
-  | ViewerStatusMessage;
+  | ViewerStatusMessage
+  | MintStatusMessage;
