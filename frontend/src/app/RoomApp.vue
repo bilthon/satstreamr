@@ -115,6 +115,13 @@ const tipSoundChoice = computed({
           </div>
         </div>
 
+        <div v-if="r.role === 'viewer' && r.statsVisible && r.videoDelivery !== 'live' && !r.summaryVisible && !r.reconnecting && !r.paused" id="video-delivery-overlay" class="stage-overlay" role="status">
+          <div class="stage-card">
+            <strong style="font-size: 20px">{{ r.videoDelivery === 'disconnected' ? 'Connection interrupted' : r.videoDelivery === 'waiting' ? 'Waiting for video' : 'Video interrupted' }}</strong>
+            <p class="muted">New payments are paused. They'll resume automatically when video returns.</p>
+          </div>
+        </div>
+
         <div id="reconnect-overlay" class="stage-overlay" :style="{ display: r.reconnecting ? 'flex' : 'none' }" role="status">
           <div class="stage-card">
             <strong style="font-size: 20px">Reconnecting</strong>

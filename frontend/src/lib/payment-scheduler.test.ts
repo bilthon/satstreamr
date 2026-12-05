@@ -3,7 +3,7 @@ import { PaymentScheduler } from './payment-scheduler.js';
 import type { DataChannelMessage } from '../types/data-channel.js';
 
 // No wallet module mock: each scheduler owns its injected balance/preparation.
-function setup(initialBalance = 100, initialChunkId = 0, initialTotalSatsPaid = 0, initialDelaySecs?: number) {
+function setup(initialBalance = 100, initialChunkId = 0, initialTotalSatsPaid = 0, initialDelaySecs?: number, canPay = () => true) {
   let balance = initialBalance;
   let inbound: (msg: DataChannelMessage) => void = () => undefined;
   const sent: DataChannelMessage[] = [];
@@ -21,6 +21,7 @@ function setup(initialBalance = 100, initialChunkId = 0, initialTotalSatsPaid = 
   const failed = vi.fn();
   const exhausted = vi.fn();
   const scheduler = new PaymentScheduler(transport, { getBalance, preparePayment }, {
+    canPay,
     intervalSecs: 10,
     chunkSats: 1,
     ...(initialDelaySecs !== undefined ? { initialDelaySecs } : {}),
@@ -41,6 +42,25 @@ function setup(initialBalance = 100, initialChunkId = 0, initialTotalSatsPaid = 
 describe('PaymentScheduler', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); });
+
+  it('does not reserve funds without video and resumes without back-charging missed ticks', async () => {
+    let available = false;
+    const t = setup(100, 0, 0, undefined, () => available);
+    t.scheduler.start();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.preparePayment).not.toHaveBeenCalled();
+    expect(t.getBalance()).toBe(100);
+    available = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.preparePayment).toHaveBeenCalledOnce();
+    available = false;
+    t.receive({ type: 'payment_ack', chunkId: 0 });
+    expect(t.paid).toHaveBeenCalledExactlyOnceWith(0, 1, 99);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(t.preparePayment).toHaveBeenCalledOnce();
+    expect(t.failed).not.toHaveBeenCalled();
+    t.scheduler.stop();
+  });
 
   it('charges after the free preview, then on the normal interval', async () => {
     const t = setup(100, 0, 0, 30);

@@ -11,6 +11,14 @@ import type { DataChannelMessage } from '../types/data-channel.js';
 import { MintMismatchError } from '../lib/mint-guard.js';
 import { saveSession, loadSession, saveStreamTerms } from '../lib/session-storage.js';
 
+const delivery = vi.hoisted(() => ({ live: true }));
+vi.mock('../lib/video-delivery.js', () => ({
+  observeVideoDelivery: (_connection: unknown, changed: (state: string) => void) => {
+    changed('live');
+    return { canPay: () => delivery.live, dispose: vi.fn() };
+  },
+}));
+
 const played: string[] = [];
 vi.stubGlobal('Audio', class {
   currentTime = 0;
@@ -82,6 +90,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
       onTrack: null as PeerConnection['onTrack'],
       onIceStateChange: null as PeerConnection['onIceStateChange'],
       onDataChannel: null as PeerConnection['onDataChannel'],
+      getPeerConnection: vi.fn(),
       initMedia: vi.fn().mockResolvedValue(stream), close: vi.fn(), createPaymentChannel: vi.fn(),
       createOffer: vi.fn().mockResolvedValue({ type: 'offer', sdp: 'fake' }),
       handleOffer: vi.fn().mockResolvedValue({ type: 'answer', sdp: 'fake' }),
@@ -130,9 +139,10 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
     paid: (id: number, total: number, remaining: number) => paid(id, total, remaining),
     receive: (amount: number) => receipt.onReceived(amount),
     channelMessage: (msg: DataChannelMessage) => channelMessage(msg),
+    canPay: () => sessionOptions.canPay?.(),
     persist: (chunkId: number, totalSatsPaid: number) => sessionOptions.onStateChange?.({ chunkId, totalSatsPaid }),
     openChannel() {
-      const raw = { onopen: null, onclose: null } as unknown as RTCDataChannel;
+      const raw = { onopen: null, onclose: null, readyState: 'open' } as unknown as RTCDataChannel;
       roomPeer.onDataChannel?.({ channel: raw } as RTCDataChannelEvent);
       raw.onopen?.call(raw, new Event('open'));
       return raw;
@@ -146,6 +156,7 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   played.length = 0;
+  delivery.live = true;
   vi.useRealTimers();
 });
 
@@ -188,6 +199,22 @@ async function acceptViewer(h: ReturnType<typeof harness>): Promise<void> {
   h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'fake' } });
   await flush();
 }
+
+it('gates new payments on video, signaling and the open channel', async () => {
+  const h = harness('?session=demo');
+  await acceptViewer(h);
+  const raw = h.openChannel();
+  expect(h.canPay()).toBe(true);
+  delivery.live = false;
+  expect(h.canPay()).toBe(false);
+  delivery.live = true;
+  h.disconnecting();
+  expect(h.canPay()).toBe(false);
+  h.reconnected();
+  expect(h.canPay()).toBe(true);
+  Object.defineProperty(raw, 'readyState', { value: 'closed' });
+  expect(h.canPay()).toBe(false);
+});
 
 it('delays the first charge by the free preview on the session', async () => {
   const h = harness('?session=demo');
@@ -544,7 +571,7 @@ it('restores viewer counters, updates budget, pauses/reconnects and releases cha
   h.disconnecting();
   await flush();
   expect(el('reconnect-overlay').style.display).toBe('flex');
-  expect(h.scheduler.stop).toHaveBeenCalled();
+  expect(h.canPay()).toBe(false);
   h.reconnected();
   await flush();
   expect(el('status').textContent).toBe('reconnected -- session demo');

@@ -6,6 +6,7 @@ import type { ReceiptCallbacks, SessionReceiver, SessionSender, SessionWallet } 
 import type { SessionUI } from '../lib/session-ui.js';
 import { appendSessionRecord } from '../lib/session-history.js';
 import { clearSession } from '../lib/session-storage.js';
+import type { VideoDeliveryState } from '../lib/video-delivery.js';
 import type { CapturedMedia } from '../lib/media-capture.js';
 import { useTutor } from './use-tutor.js';
 import { useViewer } from './use-viewer.js';
@@ -38,6 +39,7 @@ function createState(search: string) {
     reconnecting: false,
     mediaSource: 'camera' as 'camera' | 'screen',
     mediaRecovery: ref<MediaRecovery>({ kind: 'idle' }),
+    videoDelivery: ref<VideoDeliveryState>('waiting'),
     sessionDisplay: params.has('session') ? `Session: ${params.get('session')}` : '',
     rateVisible: !params.has('session'),
     rateSats: '2',

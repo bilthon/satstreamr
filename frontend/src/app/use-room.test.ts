@@ -25,8 +25,10 @@ vi.mock('../signaling-client.js', () => ({ SignalingClient: class {
   send = mock.send;
   disconnect = mock.disconnect;
 } }));
+vi.mock('../lib/video-delivery.js', () => ({ observeVideoDelivery: () => ({ canPay: () => false, dispose: vi.fn() }) }));
 vi.mock('../lib/peer-connection.js', () => ({ PeerConnection: class {
   onIceCandidate() {}
+  getPeerConnection() {}
   close() {}
   initMedia = mock.media;
 } }));

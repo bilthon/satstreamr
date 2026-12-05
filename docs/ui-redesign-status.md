@@ -13,6 +13,7 @@ The goal is to implement the local design reference at `design/reference/SPEC.md
 | Join top-up | A Lightning payment returns the viewer to terms with the credited balance | `e2e/tests/redesign.spec.ts` |
 | Go live | Chosen terms create the session. Authorized media transfers in memory without a second camera request. Mic off omits audio. | `redesign.spec.ts`, `screen-share.spec.ts`, `stream.spec.ts` |
 | Paid session | Both browsers receive video, viewer balance decreases, streamer receives payments, and Leave stops media | `e2e/tests/stream.spec.ts` |
+| Video payment guard | Before reserving each new payment, the viewer checks signaling, the payment channel, WebRTC connection, active video tracks, and decoded-frame progress. Frozen video pauses new payments and returning frames allow them again. | `video-delivery.test.ts`, `payment-scheduler.test.ts`, `e2e/tests/video-payments.spec.ts` |
 | Reload | Camera sessions retain the microphone choice. Screen sessions wait for an explicit screen-selection gesture, then resume video and payments without requesting a camera. Invalid membership tokens are rejected. | `rejoin.spec.ts`, `redesign.spec.ts`, `screen-share.spec.ts` |
 | Tip sound | Sound plays on a receipt and mute persists | `e2e/tests/tip-sound.spec.ts` |
 | History | Empty state and five-at-a-time pagination | `frontend/src/app/HomeApp.test.ts` |
@@ -23,7 +24,7 @@ Browser evidence is under `.verify-evidence/`, including mobile and desktop scre
 
 - Go live still displays a placeholder rather than a live preview before starting. Permission errors need source-specific copy and a real retry action.
 - Session interruptions need the complete state model from `states.html`, including frozen video, exhausted balance, reconnect failure, peer departure, and their grace periods.
-- Verify and enforce the promise that the viewer never pays without incoming video. The successful-stream tests do not prove this invariant during interruptions.
+- Extend interruption coverage to network faults and all recovery states. The video guard currently samples decoded-frame progress every 500 ms and detects a freeze after 2 seconds without progress. This is a detection bound, not instantaneous detection. Already-sent payments may still settle. The browser test removes the outgoing video track while leaving the payment channel open and checks that balances stay unchanged after detection.
 - Add in-session top-up in the side panel. The implemented top-up currently belongs to join confirmation.
 - Complete the session side panel, including payment recency, price details, and the ended-state wallet withdrawal action.
 - Match ceremony fade timing and sequencing to the spec. The inherited code still starts media alongside the ceremony.

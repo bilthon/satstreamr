@@ -11,6 +11,7 @@ export interface SendingSession {
 }
 
 export interface SendingSessionOptions {
+  canPay?: () => boolean;
   intervalSecs: number;
   chunkSats: number;
   /** Wait before the first charge. Defaults to intervalSecs. */

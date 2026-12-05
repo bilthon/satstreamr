@@ -2,6 +2,7 @@ import type { DataChannel } from '../lib/data-channel.js';
 import type { SendingSession } from '../payments/session-payments.js';
 import { MintMismatchError } from '../lib/mint-guard.js';
 import { saveSession, loadSession, updateSession, clearSession } from '../lib/session-storage.js';
+import { observeVideoDelivery } from '../lib/video-delivery.js';
 import { wireSharedPeerHandlers } from '../lib/peer-setup.js';
 import type { RoomActions, RoomContext } from './use-room.js';
 
@@ -23,6 +24,8 @@ export function useViewer(room: RoomContext): RoomActions {
   let localStream: MediaStream | null = null;
   let dataChannel: DataChannel | null = null;
   let scheduler: SendingSession | null = null;
+  let videoDelivery: ReturnType<typeof observeVideoDelivery> | undefined;
+  let signalingConnected = false;
   let totalSats = 0;
   let totalChunks = 0;
   let ended = false;
@@ -137,6 +140,7 @@ export function useViewer(room: RoomContext): RoomActions {
   }
 
   function stopMedia(): void {
+    videoDelivery?.dispose();
     peer.close();
     localStream?.getTracks().forEach(track => track.stop());
   }
@@ -184,10 +188,14 @@ export function useViewer(room: RoomContext): RoomActions {
   function setupPeer(): void {
     const owner = peer;
     wireSharedPeerHandlers(peer, () => sessionId, client, ui.setStatus, room.remoteVideo());
+    const delivery = observeVideoDelivery(peer.getPeerConnection(), status => {
+      if (active() && owner === peer) state.videoDelivery = status;
+    });
+    videoDelivery = delivery;
     peer.onDataChannel = event => {
       const raw = event.channel;
       raw.onopen = () => {
-        if (!active()) return;
+        if (!active() || owner !== peer) return;
         dataChannel = services.createChannel(raw);
         ui.setDcStatus('open');
         const saved = loadSession();
@@ -214,6 +222,7 @@ export function useViewer(room: RoomContext): RoomActions {
         unsubscribeBalance = payments.onBalanceChange(updateBudget);
 
         scheduler = payments.createSession(dataChannel, {
+          canPay: () => active() && owner === peer && signalingConnected && raw.readyState === 'open' && delivery.canPay(),
           intervalSecs: interval,
           chunkSats: rate,
           initialDelaySecs,
@@ -305,6 +314,7 @@ export function useViewer(room: RoomContext): RoomActions {
   }
 
   function renewPeer(): void {
+    videoDelivery?.dispose();
     peer.close();
     peer = services.createPeer();
     setupPeer();
@@ -314,6 +324,7 @@ export function useViewer(room: RoomContext): RoomActions {
   setupPeer();
   client.onConnect(() => {
     if (!active()) return;
+    signalingConnected = true;
     ui.hideReconnectOverlay();
     if (sessionId === null) {
       ui.showError('No session ID found in URL. Add ?session=<id> to the URL.');
@@ -349,15 +360,16 @@ export function useViewer(room: RoomContext): RoomActions {
     });
   });
   client.onDisconnecting(() => {
+    signalingConnected = false;
     ui.showReconnectOverlay();
     ui.setStatus('reconnecting…');
-    scheduler?.stop();
   });
   client.onDisconnect(() => {
+    signalingConnected = false;
     ui.setStatus('disconnected');
-    scheduler?.stop();
   });
   client.onReconnected(() => {
+    signalingConnected = true;
     ui.hideReconnectOverlay();
     const saved = loadSession();
     ui.setStatus(saved ? `reconnected -- session ${saved.sessionId}` : 'reconnected');

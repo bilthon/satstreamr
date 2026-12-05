@@ -22,6 +22,8 @@ import type { PaymentSource, PaymentTransport } from '../payments/ports.js';
 // ---------------------------------------------------------------------------
 
 export interface PaymentSchedulerOpts {
+  /** Rechecked synchronously before reserving new funds. In-flight settlement is independent. */
+  canPay?: () => boolean;
   intervalSecs: number;
   chunkSats: number;
   /** Wait before the first charge. Defaults to intervalSecs. Later charges use intervalSecs. */
@@ -84,6 +86,7 @@ export class PaymentScheduler {
     // Apply defaults for optional fields
     this.opts = {
       ...opts,
+      canPay: opts.canPay ?? (() => true),
       initialChunkId: opts.initialChunkId ?? 0,
       initialTotalSatsPaid: opts.initialTotalSatsPaid ?? 0,
       initialDelaySecs: opts.initialDelaySecs ?? opts.intervalSecs,
@@ -154,6 +157,11 @@ export class PaymentScheduler {
 
     if (this.pending) {
       console.warn('[payment-scheduler] tick fired while payment is still pending — skipping');
+      this.scheduleNext();
+      return;
+    }
+
+    if (!this.opts.canPay()) {
       this.scheduleNext();
       return;
     }
