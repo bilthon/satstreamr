@@ -28,7 +28,14 @@ test('tutor invites a funded viewer, streams video, receives timed payments and 
   await joinProof.text('pay-command.txt', `bash infra/verify/pay-invoice.sh '${invoice}'\n`);
   await joinProof.text('pay.txt', payment);
   const invite = await startStream(tutor);
+  await expect(tutor.locator('aside #invite-section')).toBeVisible();
+  await expect(tutor.locator('.stage #invite-section')).toHaveCount(0);
   await startProof.page(tutor, 'invite');
+  await tutor.setViewportSize({ width: 390, height: 900 });
+  await expect(tutor.locator('#copy-invite-btn')).toBeVisible();
+  expect(await tutor.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await startProof.page(tutor, 'invite-mobile');
+  await tutor.setViewportSize({ width: 1280, height: 720 });
   await startProof.text('actions.txt', `Click Start streaming; set 2 sats every 10 seconds on /app/live; click Start stream and get link.\nInvite: ${invite}\nSecond read: ${await tutor.locator('#invite-url').innerText()}\n`);
   // The chosen price survives the setup-to-session handoff and invite encoding.
   await joinStream(viewer, invite, async () => {
@@ -38,6 +45,13 @@ test('tutor invites a funded viewer, streams video, receives timed payments and 
     await joinProof.page(viewer, 'confirm');
   });
   await expect(tutor.locator('#dc-status')).toHaveText('payment channel: open');
+  await expect(tutor.locator('#tutor-stats + #invite-section')).toBeVisible();
+  await expect(tutor.locator('#invite-url')).toHaveText(invite);
+  await expect(tutor.getByText('Waiting for your viewer', { exact: true })).toHaveCount(0);
+  await expect(viewer.locator('#invite-section')).toHaveCount(0);
+  await tutor.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await tutor.getByRole('button', { name: 'Copy link', exact: true }).click();
+  expect(await tutor.evaluate(() => navigator.clipboard.readText())).toBe(invite);
   // Mint pre-splitting temporarily removes the proofs; wait for its funded result.
   await expect(viewer.locator('#budget-display')).toHaveText('999 S');
   const preparedBudget = await budget(viewer);

@@ -89,20 +89,6 @@ const tipSoundChoice = computed({
           <div class="free-preview-track"><div id="free-preview-fill" :class="{ warn: r.freeRemaining <= 10 }" :style="{ width: `${r.freeRemaining / r.freePreview.totalSecs * 100}%` }"></div></div>
         </div>
 
-        <div id="invite-section" class="stage-overlay clear" :style="{ display: r.inviteVisible ? 'block' : 'none' }">
-          <div class="stage-card plain stack gap-14" style="margin: 8vh auto 0">
-            <strong style="font-size: 18px">Waiting for your viewer</strong>
-            <div class="stack gap-4">
-              <span class="tiny muted">Session code, if you're telling them out loud</span>
-              <span id="invite-session-id" class="mono" style="font-size: 32px; font-weight: 700; letter-spacing: .12em">{{ r.inviteId }}</span>
-            </div>
-            <div class="row gap-8" style="flex-wrap: nowrap">
-              <code id="invite-url" class="code-line">{{ r.inviteUrl }}</code>
-              <button id="copy-invite-btn" type="button" class="btn btn-primary btn-sm" @click="copyInvite">{{ r.inviteCopied ? 'Copied' : 'Copy link' }}</button>
-            </div>
-          </div>
-        </div>
-
         <div v-if="r.mediaRecovery.kind !== 'idle'" id="media-recovery" class="stage-overlay" role="status">
           <div class="stage-card">
             <strong style="font-size: 20px">{{ r.mediaSource === 'screen' ? 'Share your screen again' : 'Restore your camera' }}</strong>
@@ -226,6 +212,20 @@ const tipSoundChoice = computed({
         <span>Session time <span id="elapsed-time" class="mono">{{ r.elapsed }}</span></span>
         <span id="chunk-indicator" :key="r.chunkAnimation" :class="{ pulse: r.chunkPulse }"></span>
       </div>
+
+      <section v-if="r.role === 'tutor'" id="invite-section" class="card orange" :style="{ display: r.inviteVisible ? 'block' : 'none' }" aria-labelledby="invite-title">
+        <div class="stack gap-14">
+          <h2 id="invite-title" style="font-size: 18px">Invite link</h2>
+          <div class="stack gap-4">
+            <span class="tiny muted">Session code, if you're telling them out loud</span>
+            <span id="invite-session-id" class="mono" style="font-size: 32px; font-weight: 700; letter-spacing: .12em">{{ r.inviteId }}</span>
+          </div>
+          <div class="row gap-8" style="flex-wrap: nowrap">
+            <code id="invite-url" class="code-line">{{ r.inviteUrl }}</code>
+            <button id="copy-invite-btn" type="button" class="btn btn-primary btn-sm" @click="copyInvite">{{ r.inviteCopied ? 'Copied' : 'Copy link' }}</button>
+          </div>
+        </div>
+      </section>
 
       <div id="viewer-stats" class="hero-stat" :class="{ amber: r.lowFunds !== 'normal' }" :style="{ display: r.role === 'viewer' && r.statsVisible ? 'flex' : 'none' }">
         <span class="eyebrow teal">Balance</span>

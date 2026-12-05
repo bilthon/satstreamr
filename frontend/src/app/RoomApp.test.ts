@@ -478,6 +478,28 @@ it('keeps the invite card hidden after rejoining a saved session without an invi
   expect(loadSession()).not.toHaveProperty('inviteUrl');
 });
 
+it('keeps the invite below earnings and outside the video after a viewer joins', async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  h.connect();
+  h.message(created);
+  await vi.advanceTimersByTimeAsync(4000);
+  await flush();
+  const invite = el('invite-section');
+  expect(invite.closest('aside')).not.toBeNull();
+  expect(invite.previousElementSibling?.id).toBe('tutor-stats');
+  expect(root.querySelector('.stage #invite-section')).toBeNull();
+  const url = el('invite-url').textContent;
+  h.message({ type: 'viewer_joined', viewerId: 'viewer-slot' });
+  await flush();
+  h.openChannel();
+  await flush();
+  expect(invite.style.display).not.toBe('none');
+  expect(el('invite-url').textContent).toBe(url);
+  expect(invite.textContent).toContain('Invite link');
+  expect(invite.textContent).not.toContain('Waiting for your viewer');
+});
+
 it('saves the invite URL with a created tutor session', async () => {
   const h = harness();
   h.connect();
