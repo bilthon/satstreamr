@@ -9,6 +9,8 @@
  * - getUserMedia errors surfaced as human-readable strings, not raw DOMException
  */
 
+import { captureMedia, type MediaSelection } from './media-capture.js';
+
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
 ];
@@ -58,20 +60,17 @@ export class PeerConnection {
   }
 
   /**
-   * Requests camera and microphone access via getUserMedia.
-   * Throws a human-readable error string if permission is denied or device is unavailable.
+   * Requests the selected video source and optional microphone.
+   * Screen capture must be called from a user gesture.
    */
-  async initMedia(): Promise<MediaStream> {
+  async initMedia(selection: MediaSelection = { source: 'camera', microphone: true }): Promise<MediaStream> {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
-        video: true,
-      });
-      console.log('[peer] getUserMedia succeeded');
+      const stream = await captureMedia(selection);
+      console.log('[peer] media capture succeeded');
       return stream;
     } catch (err: unknown) {
       const message = buildGetUserMediaError(err);
-      console.error('[peer] getUserMedia failed:', message);
+      console.error('[peer] media capture failed:', message);
       throw new Error(message);
     }
   }

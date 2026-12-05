@@ -13,7 +13,7 @@ The goal is to implement the local design reference at `design/reference/SPEC.md
 | Join top-up | A Lightning payment returns the viewer to terms with the credited balance | `e2e/tests/redesign.spec.ts` |
 | Go live | Chosen terms create the session. Authorized media transfers in memory without a second camera request. Mic off omits audio. | `redesign.spec.ts`, `screen-share.spec.ts`, `stream.spec.ts` |
 | Paid session | Both browsers receive video, viewer balance decreases, streamer receives payments, and Leave stops media | `e2e/tests/stream.spec.ts` |
-| Reload | Camera session restores membership and resumes payments. Invalid membership tokens are rejected. | `e2e/tests/rejoin.spec.ts` |
+| Reload | Camera sessions retain the microphone choice. Screen sessions wait for an explicit screen-selection gesture, then resume video and payments without requesting a camera. Invalid membership tokens are rejected. | `rejoin.spec.ts`, `redesign.spec.ts`, `screen-share.spec.ts` |
 | Tip sound | Sound plays on a receipt and mute persists | `e2e/tests/tip-sound.spec.ts` |
 | History | Empty state and five-at-a-time pagination | `frontend/src/app/HomeApp.test.ts` |
 
@@ -22,7 +22,6 @@ Browser evidence is under `.verify-evidence/`, including mobile and desktop scre
 ## Remaining work against the spec
 
 - Go live still displays a placeholder rather than a live preview before starting. Permission errors need source-specific copy and a real retry action.
-- Screen-source and microphone choices are not restored after a full reload. The existing reload path requests camera and microphone. Do not treat screen reload as verified.
 - Session interruptions need the complete state model from `states.html`, including frozen video, exhausted balance, reconnect failure, peer departure, and their grace periods.
 - Verify and enforce the promise that the viewer never pays without incoming video. The successful-stream tests do not prove this invariant during interruptions.
 - Add in-session top-up in the side panel. The implemented top-up currently belongs to join confirmation.

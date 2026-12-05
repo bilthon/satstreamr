@@ -23,6 +23,7 @@ const {
   invoiceChanged,
   payInvoice,
   finishCeremony,
+  resumeMedia,
 } = useRoom(props.services, props.search);
 
 const cashoutAvailable = computed(() => {
@@ -95,6 +96,15 @@ const tipSoundChoice = computed({
               <code id="invite-url" class="code-line">{{ r.inviteUrl }}</code>
               <button id="copy-invite-btn" type="button" class="btn btn-primary btn-sm" @click="copyInvite">{{ r.inviteCopied ? 'Copied' : 'Copy link' }}</button>
             </div>
+          </div>
+        </div>
+
+        <div v-if="r.mediaRecovery.kind !== 'idle'" id="media-recovery" class="stage-overlay" role="status">
+          <div class="stage-card">
+            <strong style="font-size: 20px">{{ r.mediaSource === 'screen' ? 'Share your screen again' : 'Restore your camera' }}</strong>
+            <p class="muted">{{ r.mediaSource === 'screen' ? 'Your browser needs you to choose a screen again. Satstreamr will not open your camera instead.' : 'Camera access could not be restored. Allow access, then try again.' }}</p>
+            <button id="restore-media-btn" class="btn btn-primary" type="button" :disabled="r.mediaRecovery.kind === 'requesting'" @click="resumeMedia">{{ r.mediaRecovery.kind === 'requesting' ? 'Waiting for permission…' : r.mediaSource === 'screen' ? 'Choose screen' : 'Try again' }}</button>
+            <details v-if="r.mediaRecovery.kind === 'failed'"><summary>Technical details</summary><p>{{ r.mediaRecovery.message }}</p></details>
           </div>
         </div>
 

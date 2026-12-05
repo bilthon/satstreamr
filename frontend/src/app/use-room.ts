@@ -1,4 +1,4 @@
-import { computed, nextTick, onMounted, onUnmounted, reactive, useTemplateRef } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, useTemplateRef } from 'vue';
 import type { SignalingClient } from '../signaling-client.js';
 import type { PeerConnection } from '../lib/peer-connection.js';
 import type { DataChannel } from '../lib/data-channel.js';
@@ -6,12 +6,13 @@ import type { ReceiptCallbacks, SessionReceiver, SessionSender, SessionWallet } 
 import type { SessionUI } from '../lib/session-ui.js';
 import { appendSessionRecord } from '../lib/session-history.js';
 import { clearSession } from '../lib/session-storage.js';
+import type { CapturedMedia } from '../lib/media-capture.js';
 import { useTutor } from './use-tutor.js';
 import { useViewer } from './use-viewer.js';
 
 /** Composition-root dependencies: no SDK objects or bearer proofs enter view state. */
 export interface RoomServices {
-  takeInitialMedia?(): MediaStream | undefined;
+  takeInitialMedia?(): CapturedMedia | undefined;
   createClient(): SignalingClient;
   createPeer(): PeerConnection;
   createChannel(channel: RTCDataChannel): DataChannel;
@@ -24,6 +25,8 @@ export interface RoomServices {
   navigate(url: string): void;
 }
 
+type MediaRecovery = { kind: 'idle' | 'required' | 'requesting' } | { kind: 'failed'; message: string };
+
 function createState(search: string) {
   const params = new URLSearchParams(search);
   return reactive({
@@ -33,6 +36,8 @@ function createState(search: string) {
     error: '',
     dcStatus: '—',
     reconnecting: false,
+    mediaSource: 'camera' as 'camera' | 'screen',
+    mediaRecovery: ref<MediaRecovery>({ kind: 'idle' }),
     sessionDisplay: params.has('session') ? `Session: ${params.get('session')}` : '',
     rateVisible: !params.has('session'),
     rateSats: '2',
@@ -97,6 +102,7 @@ function createState(search: string) {
 }
 
 export interface RoomActions {
+  resumeMedia(): void;
   start(): void;
   leave(): void;
   acceptJoin(): void;
@@ -288,6 +294,7 @@ export function useRoom(services: RoomServices, search: string) {
     joinPerMinute,
     copyInvite,
     closeSummary,
+    resumeMedia: () => actions?.resumeMedia(),
     start: () => actions?.start(),
     leave: () => actions?.leave(),
     acceptJoin: () => actions?.acceptJoin(),

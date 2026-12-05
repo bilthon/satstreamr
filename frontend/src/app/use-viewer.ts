@@ -436,6 +436,7 @@ export function useViewer(room: RoomContext): RoomActions {
   });
 
   return {
+    resumeMedia() {},
     leave() {
       if (sessionId !== null) client.send({ type: 'end_session', sessionId });
       endSession();

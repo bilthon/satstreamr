@@ -2,9 +2,10 @@
 import { computed, onUnmounted, reactive } from 'vue';
 import { INTERVALS, FREE_PREVIEWS, perMinute, perHour, formatSats, type StreamTerms } from '../lib/stream-terms.js';
 import { saveStreamTerms } from '../lib/session-storage.js';
+import type { MediaSelection } from '../lib/media-capture.js';
 
 const props = defineProps<{
-  startSession: (stream: MediaStream) => void;
+  startSession: (stream: MediaStream, selection: MediaSelection) => void;
   mintUrl: string;
   // The composition root owns media acquisition; the view only asks for it.
   acquireMedia: (source: 'camera' | 'screen', microphone: boolean) => Promise<MediaStream>;
@@ -38,15 +39,16 @@ async function goLive(source: 'camera' | 'screen'): Promise<void> {
   }
   s.rateError = false;
   s.busy = true;
+  const selection: MediaSelection = { source, microphone: s.mic };
   try {
-    const stream = await props.acquireMedia(source, s.mic);
+    const stream = await props.acquireMedia(selection.source, selection.microphone);
     if (disposed) {
       stream.getTracks().forEach(track => track.stop());
       return;
     }
     try {
       saveStreamTerms({ rateSats: rateSats.value, intervalSeconds: s.interval, freePreviewSeconds: s.free });
-      props.startSession(stream);
+      props.startSession(stream, selection);
     } catch (error) {
       stream.getTracks().forEach(track => track.stop());
       throw error;

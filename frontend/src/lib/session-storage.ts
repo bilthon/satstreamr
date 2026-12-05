@@ -1,4 +1,5 @@
 import type { SessionState } from '../types/session.js';
+import { isMediaSelection } from './media-capture.js';
 import { INTERVALS, FREE_PREVIEWS, type StreamTerms } from './stream-terms.js';
 
 const SESSION_KEY = 'streaming_session';
@@ -12,7 +13,9 @@ export function loadSession(): SessionState | null {
   const raw = sessionStorage.getItem(SESSION_KEY);
   if (raw === null) return null;
   try {
-    return JSON.parse(raw) as SessionState;
+    const saved = JSON.parse(raw) as SessionState;
+    if (saved.mediaSelection !== undefined && !isMediaSelection(saved.mediaSelection)) return null;
+    return saved;
   } catch {
     return null;
   }

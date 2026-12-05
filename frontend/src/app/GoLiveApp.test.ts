@@ -71,7 +71,7 @@ it('requests the camera, saves the chosen terms, and opens the session', async (
   expect(acquireMedia).toHaveBeenCalledWith('camera', true);
   expect(stopTrack).not.toHaveBeenCalled();
   expect(loadStreamTerms()).toEqual({ rateSats: 10, intervalSeconds: 30, freePreviewSeconds: 15 });
-  expect(startSession).toHaveBeenCalledWith(await acquireMedia.mock.results[0]!.value);
+  expect(startSession).toHaveBeenCalledWith(await acquireMedia.mock.results[0]!.value, { source: 'camera', microphone: true });
 });
 
 it('shows the blocked-camera help on denial and offers screen sharing', async () => {
@@ -101,6 +101,7 @@ it('toggles the microphone label', async () => {
   expect(control('mic').textContent).toContain('Mic off');
   await click('start');
   expect(acquireMedia).toHaveBeenCalledWith('camera', false);
+  expect(startSession).toHaveBeenCalledWith(await acquireMedia.mock.results[0]!.value, { source: 'camera', microphone: false });
 });
 
 it.each(['1.5', '5abc', 'Infinity', '9007199254740992'])('rejects invalid rate %s', async value => {

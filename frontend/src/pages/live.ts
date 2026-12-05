@@ -4,21 +4,7 @@ import { getMintUrl } from '../lib/config.js';
 import RoomApp from '../app/RoomApp.vue';
 import { createRoomServices } from '../app/room-services.js';
 
-// Composition root: media acquisition lives here, not inside the Vue view.
-async function acquireMedia(source: 'camera' | 'screen', microphone: boolean): Promise<MediaStream> {
-  if (source === 'camera') return navigator.mediaDevices.getUserMedia({ video: true, audio: microphone });
-  const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-  try {
-    if (microphone) {
-      const audio = await navigator.mediaDevices.getUserMedia({ audio: true });
-      audio.getAudioTracks().forEach(track => stream.addTrack(track));
-    }
-    return stream;
-  } catch (error) {
-    stream.getTracks().forEach(track => track.stop());
-    throw error;
-  }
-}
+import { captureMedia, type MediaSelection } from '../lib/media-capture.js';
 
 let app: App | undefined;
 function mount(): void {
@@ -28,15 +14,15 @@ function mount(): void {
     return;
   }
   app = createApp(GoLiveApp, {
-    startSession: (stream: MediaStream) => {
+    startSession: (stream: MediaStream, selection: MediaSelection) => {
       unmount();
       window.history.replaceState(null, '', '/app/session');
       document.title = 'Session · Satstreamr';
-      app = createApp(RoomApp, { services: createRoomServices(stream), search: '' });
+      app = createApp(RoomApp, { services: createRoomServices({ stream, selection }), search: '' });
       app.mount(document.body);
     },
     mintUrl: getMintUrl(),
-    acquireMedia,
+    acquireMedia: (source: MediaSelection['source'], microphone: boolean) => captureMedia({ source, microphone }),
   });
   app.mount(document.body);
 }

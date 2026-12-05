@@ -12,7 +12,11 @@ export function useTutor(room: RoomContext): RoomActions {
   const client = services.createClient();
   let peer = services.createPeer();
   let iceServers: RTCIceServer[] | undefined;
-  let localStream: MediaStream | null = services.takeInitialMedia?.() ?? null;
+  const initialMedia = services.takeInitialMedia?.();
+  const mediaSelection = initialMedia?.selection ?? loadSession()?.mediaSelection ?? { source: 'camera' as const, microphone: true };
+  state.mediaSource = mediaSelection.source;
+  let localStream: MediaStream | null = initialMedia?.stream ?? null;
+  let viewerWaitingForMedia = false;
   let dataChannel: DataChannel | null = null;
   let signalingReady = false;
   let startRequested = false;
@@ -64,9 +68,15 @@ export function useTutor(room: RoomContext): RoomActions {
     localStream?.getTracks().forEach(track => track.stop());
   }
 
-  async function startMedia(): Promise<void> {
+  async function startMedia(userGesture = false): Promise<void> {
+    if (!active() || state.mediaRecovery.kind === 'requesting') return;
+    if (!localStream && mediaSelection.source === 'screen' && !userGesture) {
+      state.mediaRecovery = { kind: 'required' };
+      return;
+    }
+    state.mediaRecovery = { kind: 'requesting' };
     try {
-      const stream = localStream ?? await peer.initMedia();
+      const stream = localStream ?? await peer.initMedia(mediaSelection);
       // A permission prompt can resolve after Leave/unmount. Do not leak tracks.
       if (!active()) {
         stream.getTracks().forEach(track => track.stop());
@@ -75,8 +85,13 @@ export function useTutor(room: RoomContext): RoomActions {
       localStream = stream;
       const video = room.localVideo();
       if (video) video.srcObject = stream;
+      state.mediaRecovery = { kind: 'idle' };
+      if (viewerWaitingForMedia) {
+        viewerWaitingForMedia = false;
+        void viewerJoined();
+      }
     } catch (error) {
-      if (active()) ui.showError(error instanceof Error ? error.message : String(error));
+      if (active()) state.mediaRecovery = { kind: 'failed', message: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -86,6 +101,7 @@ export function useTutor(room: RoomContext): RoomActions {
     stopElapsed();
     finishGoLive?.();
     state.goLive = false;
+    state.mediaRecovery = { kind: 'idle' };
     state.exitVisible = false;
     if (!state.summaryVisible) {
       room.showSummary(totalSats, totalChunks);
@@ -152,7 +168,7 @@ export function useTutor(room: RoomContext): RoomActions {
     client.setPeerId(peerId);
     client.setRejoinToken(rejoinToken);
     const invite = createInviteUrl({ sessionId: id, mintUrl: services.mintUrl, ...room.getRate() });
-    saveSession({ sessionId: id, peerId, role: 'tutor', chunkCount: 0, totalSatsPaid: 0, rejoinToken, inviteUrl: invite });
+    saveSession({ sessionId: id, peerId, role: 'tutor', chunkCount: 0, totalSatsPaid: 0, rejoinToken, inviteUrl: invite, mediaSelection });
 
     // Media permission and ceremony run in parallel, as before.
     void startMedia();
@@ -203,7 +219,7 @@ export function useTutor(room: RoomContext): RoomActions {
       return;
     }
     if (localStream === null) {
-      ui.showError('viewer_joined received but local media stream not ready');
+      viewerWaitingForMedia = true;
       return;
     }
     ui.setStatus('viewer joined -- creating offer…');
@@ -400,7 +416,7 @@ export function useTutor(room: RoomContext): RoomActions {
         client.setPeerId(message.peerId);
         client.setRejoinToken(message.rejoinToken);
         const inviteUrl = loadSession()?.inviteUrl;
-        saveSession({ sessionId: message.sessionId, peerId: message.peerId, role: 'tutor', chunkCount: totalChunks, totalSatsPaid: totalSats, rejoinToken: message.rejoinToken,
+        saveSession({ sessionId: message.sessionId, peerId: message.peerId, role: 'tutor', chunkCount: totalChunks, totalSatsPaid: totalSats, rejoinToken: message.rejoinToken, mediaSelection,
           ...(inviteUrl !== undefined ? { inviteUrl } : {}) });
         state.rateVisible = false;
         state.exitVisible = true;
@@ -410,9 +426,8 @@ export function useTutor(room: RoomContext): RoomActions {
           state.inviteVisible = true;
         }
         ui.setStatus('rejoined session — starting media…');
-        localStream?.getTracks().forEach(track => track.stop());
-        localStream = null;
-        void startMedia().then(() => { if (active() && localStream) void viewerJoined(); });
+        viewerWaitingForMedia = true;
+        void startMedia();
         break;
       }
     }
@@ -428,6 +443,7 @@ export function useTutor(room: RoomContext): RoomActions {
   });
 
   return {
+    resumeMedia() { void startMedia(true); },
     start() {
       state.startDisabled = true;
       startRequested = true;

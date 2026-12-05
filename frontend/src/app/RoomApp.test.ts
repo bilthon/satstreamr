@@ -349,6 +349,61 @@ it('reacquires tutor media and renegotiates after session_rejoined', async () =>
   expect(el('exit-session-btn').style.display).toBe('inline-block');
 });
 
+it('restores a muted camera without re-enabling the microphone', async () => {
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', role: 'tutor', chunkCount: 0, totalSatsPaid: 0,
+    mediaSelection: { source: 'camera', microphone: false } });
+  const h = harness();
+  h.connect();
+  h.message({ type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'token', bufferedCount: 0 });
+  await flush();
+  expect(h.peer.initMedia).toHaveBeenCalledWith({ source: 'camera', microphone: false });
+  expect(loadSession()?.mediaSelection).toEqual({ source: 'camera', microphone: false });
+});
+
+it('waits for a screen-sharing gesture, allows retry, and keeps active media on reconnect', async () => {
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', role: 'tutor', chunkCount: 0, totalSatsPaid: 0,
+    mediaSelection: { source: 'screen', microphone: false } });
+  const h = harness();
+  h.connect();
+  const rejoined: SignalingMessage = { type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'token', bufferedCount: 0 };
+  h.message(rejoined);
+  await flush();
+  expect(h.peer.initMedia).not.toHaveBeenCalled();
+  expect(h.peer.createOffer).not.toHaveBeenCalled();
+  expect(el('media-recovery').textContent).toContain('will not open your camera');
+  h.peer.initMedia.mockRejectedValueOnce(new Error('Picker cancelled'));
+  await click('restore-media-btn');
+  expect(el('media-recovery').textContent).toContain('Picker cancelled');
+  expect(h.peer.createOffer).not.toHaveBeenCalled();
+  await click('restore-media-btn');
+  expect(h.peer.initMedia).toHaveBeenLastCalledWith({ source: 'screen', microphone: false });
+  expect(h.peer.createOffer).toHaveBeenCalledWith(h.stream);
+  expect(root.querySelector('#media-recovery')).toBeNull();
+  h.message(rejoined);
+  await flush();
+  expect(h.peer.initMedia).toHaveBeenCalledTimes(2);
+  expect(h.stopTrack).not.toHaveBeenCalled();
+  expect(loadSession()?.mediaSelection).toEqual({ source: 'screen', microphone: false });
+});
+
+it('stops recovered screen tracks if the user leaves while the picker is open', async () => {
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', role: 'tutor', chunkCount: 0, totalSatsPaid: 0,
+    mediaSelection: { source: 'screen', microphone: true } });
+  const h = harness();
+  let resolve!: (stream: MediaStream) => void;
+  h.peer.initMedia.mockReturnValue(new Promise<MediaStream>(done => { resolve = done; }));
+  h.connect();
+  h.message({ type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'token', bufferedCount: 0 });
+  await flush();
+  await click('restore-media-btn');
+  expect(el<HTMLButtonElement>('restore-media-btn').disabled).toBe(true);
+  await click('exit-session-btn');
+  resolve(h.stream);
+  await flush();
+  expect(h.stopTrack).toHaveBeenCalledOnce();
+  expect(h.peer.createOffer).not.toHaveBeenCalled();
+});
+
 it('shows the saved invite again after session_rejoined', async () => {
   saveSession({ sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'tutor-token', role: 'tutor', chunkCount: 0, totalSatsPaid: 0,
     inviteUrl: 'https://app.test/room.html?session=saved&rate=2' });

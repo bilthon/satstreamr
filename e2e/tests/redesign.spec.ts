@@ -75,6 +75,13 @@ test('Go live keeps the authorized camera stream and respects Mic off', async ({
   await tutor.setViewportSize({ width: 390, height: 900 });
   await expect(tutor.locator('.stage')).toHaveCSS('height', '460px');
   await evidence('redesign').page(tutor, 'session-mobile');
+  await tutor.reload();
+  await expect(tutor.locator('#invite-url')).toBeVisible();
+  await expect.poll(() => tutor.locator('#local-video').evaluate((video: HTMLVideoElement) => {
+    const stream = video.srcObject;
+    return stream instanceof MediaStream && stream.getVideoTracks().some(track => track.readyState === 'live')
+      && stream.getAudioTracks().length === 0;
+  })).toBe(true);
   await tutor.getByRole('button', { name: 'End stream', exact: true }).click();
   await expect.poll(() => tutor.locator('#local-video').evaluate((video: HTMLVideoElement) => {
     const stream = video.srcObject;

@@ -1,3 +1,5 @@
+import type { MediaSelection } from '../lib/media-capture.js';
+
 export type Role = 'tutor' | 'viewer';
 
 export interface SessionState {
@@ -12,4 +14,5 @@ export interface SessionState {
   rejoinToken?: string;
   /** Tutor only: the invite shown when the session was created, restored after a reload. */
   inviteUrl?: string;
+  mediaSelection?: MediaSelection;
 }
