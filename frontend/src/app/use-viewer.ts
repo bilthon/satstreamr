@@ -288,14 +288,20 @@ export function useViewer(room: RoomContext): RoomActions {
         state.paused = false;
         unsubscribeBalance = payments.onBalanceChange(updateBudget);
 
+        if (sessionId === null) return;
         scheduler = payments.createSession(dataChannel, {
+          sessionId,
           canPay: () => active() && walletReady && owner === peer && signalingConnected && raw.readyState === 'open' && delivery.canPay(),
           intervalSecs: interval,
           chunkSats: rate,
           initialDelaySecs,
           initialChunkId,
           initialTotalSatsPaid,
-          onStateChange: counters => updateSession({ chunkCount: counters.chunkId, totalSatsPaid: counters.totalSatsPaid }),
+          onStateChange: counters => {
+            totalSats = counters.totalSatsPaid;
+            totalChunks = counters.chunkId;
+            updateSession({ chunkCount: counters.chunkId, totalSatsPaid: counters.totalSatsPaid });
+          },
         });
         scheduler.onBudgetExhausted(() => {
           if (!active()) return;
@@ -315,9 +321,14 @@ export function useViewer(room: RoomContext): RoomActions {
           state.chunkPulse = true;
           state.chunkAnimation++;
           room.later(() => { state.chunkPulse = false; }, 500);
+          if (state.paused) state.error = '';
           state.paused = false;
+          if (!walletReady && payments.getBalance() >= rate) {
+            void preparePayments().catch(() => { if (active()) ui.showError('Payment settled. Wallet preparation needs a retry.'); });
+          }
         });
-        if (saved?.fundingEndsAt !== undefined || (walletReady && payments.getBalance() < rate)) waitForFunds();
+        if (payments.hasPendingPayment(sessionId)) scheduler.start();
+        else if (saved?.fundingEndsAt !== undefined || (walletReady && payments.getBalance() < rate)) waitForFunds();
         else scheduler.start();
       };
       raw.onclose = () => {
@@ -477,7 +488,8 @@ export function useViewer(room: RoomContext): RoomActions {
             if (active() && !tutorOfferArrived) ui.setStatus('wallet ready — waiting for tutor…');
           }).catch(error => {
             if (!active()) return;
-            if (payments.getBalance() < rate) waitForFunds();
+            if (sessionId !== null && payments.hasPendingPayment(sessionId)) ui.showError('Payment settlement pending. Retrying when connected.');
+            else if (payments.getBalance() < rate) waitForFunds();
             else ui.showError(`Pre-split failed: ${error instanceof Error ? error.message : String(error)}`);
           });
         });

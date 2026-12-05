@@ -11,6 +11,7 @@ export interface SendingSession {
 }
 
 export interface SendingSessionOptions {
+  sessionId: string;
   canPay?: () => boolean;
   intervalSecs: number;
   chunkSats: number;
@@ -23,6 +24,7 @@ export interface SendingSessionOptions {
 
 export interface SessionSender {
   getBalance(): number;
+  hasPendingPayment(sessionId: string): boolean;
   onBalanceChange(listener: (balance: number) => void): () => void;
   /** Invoke only after rate consent; returns available payment chunks. */
   prepare(amountSats: number): Promise<number>;
@@ -32,13 +34,14 @@ export interface SessionSender {
 export interface SessionReceiver {
   receive(chunkId: number, payment: string): Promise<void>;
   /** Reset on a new session, not on transport reconnect. Does not settle payments. */
-  reset(): void;
+  reset(sessionId: string): void;
 }
 
 /** Callbacks retain page-owned counters and the current (possibly replaced) channel. */
 export interface ReceiptCallbacks {
   sendMessage(message: DataChannelMessage): void;
   onReceived(amountSats: number): void;
+  onRestored?(amountSats: number, chunks: number): void;
   onReady(): void;
 }
 

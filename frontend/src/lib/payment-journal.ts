@@ -1,0 +1,77 @@
+import type { MintKeys, Proof, SerializedBlindedMessage } from '@cashu/cashu-ts';
+
+export interface ClaimPlan {
+  keys: MintKeys;
+  outputs: { message: SerializedBlindedMessage; factor: string; secret: number[] }[];
+}
+export type Receipt =
+  | { kind: 'pending'; token: string; plan: ClaimPlan | null }
+  | { kind: 'credited'; token: string; amount: number };
+export interface OutgoingPayment {
+  chunkId: number;
+  totalSatsPaid: number;
+  pending: { token: string; amount: number } | null;
+}
+export interface WalletJournal {
+  version: 1;
+  proofs: Proof[];
+  receipts: Record<string, Receipt>;
+  outgoing: Record<string, OutgoingPayment>;
+}
+
+const STORAGE_KEY = 'satstreamr_wallet_proofs';
+const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const natural = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const strings = (value: unknown): value is Record<string, string> => object(value) && Object.values(value).every(item => typeof item === 'string');
+function proof(value: unknown): value is Proof {
+  return object(value) && natural(value.amount) && value.amount > 0 && typeof value.secret === 'string'
+    && typeof value.C === 'string' && typeof value.id === 'string'
+    && (value.witness === undefined || typeof value.witness === 'string')
+    && (value.dleq === undefined || (object(value.dleq) && typeof value.dleq.e === 'string' && typeof value.dleq.s === 'string' && (value.dleq.r === undefined || typeof value.dleq.r === 'string')));
+}
+function plan(value: unknown): value is ClaimPlan {
+  return object(value) && object(value.keys) && typeof value.keys.id === 'string' && typeof value.keys.unit === 'string'
+    && strings(value.keys.keys) && Array.isArray(value.outputs) && value.outputs.length > 0 && value.outputs.every(output =>
+      object(output) && object(output.message) && natural(output.message.amount) && output.message.amount > 0
+      && typeof output.message.id === 'string' && typeof output.message.B_ === 'string'
+      && typeof output.factor === 'string' && /^\d+$/.test(output.factor)
+      && Array.isArray(output.secret) && output.secret.length > 0 && output.secret.every(byte => natural(byte) && byte < 256));
+}
+function receipt(value: unknown): value is Receipt {
+  return object(value) && typeof value.token === 'string' && (
+    (value.kind === 'pending' && (value.plan === null || plan(value.plan)))
+    || (value.kind === 'credited' && natural(value.amount)));
+}
+function outgoing(value: unknown): value is OutgoingPayment {
+  return object(value) && natural(value.chunkId) && natural(value.totalSatsPaid) && (value.pending === null
+    || (object(value.pending) && typeof value.pending.token === 'string' && natural(value.pending.amount) && value.pending.amount > 0));
+}
+
+function receipts(value: unknown): value is Record<string, Receipt> {
+  return object(value) && Object.values(value).every(receipt);
+}
+function outgoingPayments(value: unknown): value is Record<string, OutgoingPayment> {
+  return object(value) && Object.values(value).every(outgoing);
+}
+
+export function readWalletJournal(): WalletJournal {
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if (raw === null) return { version: 1, proofs: [], receipts: {}, outgoing: {} };
+  let value: unknown;
+  try { value = JSON.parse(raw); }
+  catch { throw new Error('Invalid wallet journal JSON. Stored funds have not been overwritten.'); }
+  if (Array.isArray(value) && value.every(proof)) return { version: 1, proofs: value, receipts: {}, outgoing: {} };
+  if (object(value) && value.version === 1 && Array.isArray(value.proofs) && value.proofs.every(proof)
+    && receipts(value.receipts) && outgoingPayments(value.outgoing)) {
+    return { version: 1, proofs: value.proofs, receipts: value.receipts, outgoing: value.outgoing };
+  }
+  throw new Error('Invalid wallet journal. Payments are disabled; stored funds have not been overwritten.');
+}
+
+export function writeWalletJournal(journal: WalletJournal): void {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(journal));
+}
+
+export function paymentKey(mint: string, sessionId: string, chunkId?: number): string {
+  return JSON.stringify([mint, sessionId, ...(chunkId === undefined ? [] : [chunkId])]);
+}

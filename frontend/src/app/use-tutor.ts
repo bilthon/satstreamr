@@ -6,7 +6,6 @@ import { wireSharedPeerHandlers } from '../lib/peer-setup.js';
 import { playTipSound } from '../lib/tip-sound.js';
 import { formatElapsed, type RoomActions, type RoomContext } from './use-room.js';
 
-/** Tutor orchestration retains the existing receipt, signaling and cash-out order. */
 export function useTutor(room: RoomContext): RoomActions {
   const { state, services, ui } = room;
   const client = services.createClient();
@@ -32,8 +31,6 @@ export function useTutor(room: RoomContext): RoomActions {
   const active = (): boolean => room.alive() && !ended;
   const receiver = services.createReceiver({
     sendMessage(message) {
-      // Disposal closes the view's channel, but must not make a pending claim
-      // throw before the wallet credits its proofs. Mounted receipt ordering is unchanged.
       if (room.alive()) dataChannel!.sendMessage(message);
     },
     onReceived(amount) {
@@ -48,6 +45,11 @@ export function useTutor(room: RoomContext): RoomActions {
         // Replaced badges own their timeout; an old receipt must not erase a new one.
         if (state.paymentAnimation === animation) state.paymentFloat = null;
       }, 750);
+    },
+    onRestored(amount, chunks) {
+      totalSats = amount;
+      totalChunks = chunks;
+      state.satsReceived = amount;
     },
     onReady() { if (active()) state.paused = false; },
   });
@@ -174,7 +176,7 @@ export function useTutor(room: RoomContext): RoomActions {
   }
 
   function sessionCreated(id: string, peerId: string, rejoinToken: string): void {
-    receiver.reset();
+    receiver.reset(id);
     state.sessionId = id;
     state.rateVisible = false;
     client.setSessionId(id);
@@ -447,6 +449,7 @@ export function useTutor(room: RoomContext): RoomActions {
         }
         break;
       case 'session_rejoined': {
+        receiver.reset(message.sessionId);
         state.sessionId = message.sessionId;
         client.setSessionId(message.sessionId);
         client.setPeerId(message.peerId);

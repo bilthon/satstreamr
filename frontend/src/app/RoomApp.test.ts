@@ -112,6 +112,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
     wallet: { createCashOut: vi.fn().mockReturnValue(cashOut), estimateReceiptFee: vi.fn().mockResolvedValue(1) },
     sender: {
       getBalance: () => balance,
+      hasPendingPayment: () => false,
       onBalanceChange: vi.fn(fn => { balanceChanged = fn; return unsubscribe; }),
       prepare: vi.fn<(amount: number) => Promise<number>>().mockResolvedValue(10),
       createSession: vi.fn((_transport, options) => { sessionOptions = options; return scheduler; }),

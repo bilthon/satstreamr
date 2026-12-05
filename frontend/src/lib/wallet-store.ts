@@ -7,7 +7,7 @@
  * wallet balance survives tab close and browser restarts.
  *
  * Key: satstreamr_wallet_proofs
- * Value: JSON-serialised Proof[]
+ * Value: versioned wallet journal. Legacy Proof[] values migrate on first write.
  *
  * Prepared payments live in satstreamr_wallet_chunks as groups of secrets.
  * The proofs themselves stay in the proof list, so the balance includes them
@@ -15,12 +15,12 @@
  */
 
 import type { Proof } from '@cashu/cashu-ts';
+import { readWalletJournal, writeWalletJournal, type WalletJournal } from './payment-journal.js';
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-const STORAGE_KEY = 'satstreamr_wallet_proofs';
 const CHUNK_KEY = 'satstreamr_wallet_chunks';
 
 type ChunkPlan = { amount: number; groups: string[][] };
@@ -34,7 +34,8 @@ const balanceListeners: Set<(balance: number) => void> = new Set();
 function notifyListeners(): void {
   const balance = getBalance();
   for (const cb of balanceListeners) {
-    cb(balance);
+    try { cb(balance); }
+    catch { console.error('[wallet] balance observer failed after committed wallet update'); }
   }
 }
 
@@ -44,18 +45,18 @@ function notifyListeners(): void {
 
 /** Reads all stored proofs from localStorage. */
 export function getProofs(): Proof[] {
-  const raw = localStorage.getItem(STORAGE_KEY);
-  if (raw === null) return [];
-  try {
-    return JSON.parse(raw) as Proof[];
-  } catch {
-    return [];
-  }
+  return readWalletJournal().proofs;
 }
 
 /** Replaces the stored proofs with the provided array. */
 export function setProofs(proofs: Proof[]): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(proofs));
+  updateWallet(journal => { journal.proofs = proofs; });
+}
+
+export function updateWallet(change: (journal: WalletJournal) => void): void {
+  const journal = readWalletJournal();
+  change(journal);
+  writeWalletJournal(journal);
   notifyListeners();
 }
 

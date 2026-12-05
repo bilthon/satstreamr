@@ -127,18 +127,43 @@ describe('PaymentScheduler', () => {
     t.scheduler.stop();
   });
 
-  it('fails after the second five-second timeout without refunding or advancing counters', async () => {
+  it('pauses new spending after two timeouts but keeps settling the same token', async () => {
     const t = setup();
     t.scheduler.start();
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(t.failed).toHaveBeenCalledExactlyOnceWith('No ack received for chunk #0 after retry');
-    expect(t.sent.at(-1)).toEqual({ type: 'session_paused', reason: 'No ack received for chunk #0 after retry' });
+    expect(t.failed).toHaveBeenCalledExactlyOnceWith('Payment confirmation pending. Retrying the same payment.');
+    expect(t.sent).toContainEqual({ type: 'session_paused', reason: 'Payment confirmation pending. Retrying the same payment.' });
     expect(t.paid).not.toHaveBeenCalled();
     expect(t.stateChanged).not.toHaveBeenCalled();
     expect(t.getBalance()).toBe(99);
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(t.payments()).toHaveLength(2);
+    expect(t.payments().length).toBeGreaterThan(2);
+    expect(t.payments().every(payment => payment.encodedToken === t.payments()[0]?.encodedToken)).toBe(true);
     expect(t.preparePayment).toHaveBeenCalledTimes(1);
+    t.receive({ type: 'payment_ack', chunkId: 0 });
+    expect(t.paid).toHaveBeenCalledExactlyOnceWith(0, 1, 99);
+    t.scheduler.stop();
+  });
+
+  it('keeps the token pending when saving its ACK fails and confirms it on retry', async () => {
+    let receive: (message: DataChannelMessage) => void = () => {};
+    const send = vi.fn();
+    const paid = vi.fn();
+    const save = vi.fn().mockImplementationOnce(() => { throw new Error('Quota exceeded'); });
+    const prepare = vi.fn();
+    const scheduler = new PaymentScheduler({ sendMessage: send, onMessage: handler => { receive = handler; } }, {
+      getBalance: () => 0, getPendingPayment: () => 'saved-token', preparePayment: prepare, confirmPayment: save,
+    }, { intervalSecs: 10, chunkSats: 2, canPay: () => false });
+    scheduler.onChunkPaid(paid);
+    scheduler.start();
+    receive({ type: 'payment_ack', chunkId: 0 });
+    expect(paid).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(send.mock.calls.filter(([message]) => message.type === 'token_payment')).toHaveLength(2);
+    receive({ type: 'payment_ack', chunkId: 0 });
+    expect(paid).toHaveBeenCalledExactlyOnceWith(0, 2, 0);
+    expect(prepare).not.toHaveBeenCalled();
+    scheduler.stop();
   });
 
   it('exhausts the injected balance after three acknowledged payments', async () => {

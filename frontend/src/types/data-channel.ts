@@ -22,6 +22,12 @@ export type PaymentNackMessage = {
   reason: string;
 };
 
+export type PaymentPendingMessage = {
+  type: 'payment_pending';
+  chunkId: number;
+  reason: string;
+};
+
 export type SessionPausedMessage = {
   type: 'session_paused';
   reason: string;
@@ -35,5 +41,6 @@ export type DataChannelMessage =
   | TokenPaymentMessage
   | PaymentAckMessage
   | PaymentNackMessage
+  | PaymentPendingMessage
   | SessionPausedMessage
   | ViewerStatusMessage;

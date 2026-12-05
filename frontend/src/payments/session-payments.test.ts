@@ -2,13 +2,21 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createCashuReceiver, createCashuSender, validateCashuSessionMint } from './cashu-session-payments.js';
 import { getBalance, onBalanceChange, setProofs } from '../lib/wallet-store.js';
 import { getMintUrl } from '../lib/config.js';
+import { readWalletJournal } from '../lib/payment-journal.js';
 import type { DataChannelMessage } from '../types/data-channel.js';
 
-const sdk = vi.hoisted(() => ({ decode: vi.fn(), swap: vi.fn(), states: vi.fn() }));
+const sdk = vi.hoisted(() => ({ decode: vi.fn(), swap: vi.fn(), states: vi.fn(), claim: vi.fn(), restore: vi.fn() }));
 vi.mock('@cashu/cashu-ts', () => ({
   getDecodedToken: sdk.decode,
   getEncodedToken: vi.fn(() => 'encoded'),
-  CashuMint: class {},
+  CashuMint: class { swap = sdk.claim; restore = sdk.restore; },
+  OutputData: class {
+    constructor(public blindedMessage: { amount: number; id: string; B_: string }, public blindingFactor: bigint, public secret: Uint8Array) {}
+    toProof(signature: { amount: number }) { return proof(signature.amount); }
+    static createRandomData(amount: number) {
+      return [new this({ amount, id: 'key', B_: `blinded-${amount}` }, 1n, new Uint8Array([amount]))];
+    }
+  },
   CashuWallet: class {
     keysets = [{ active: true, unit: 'sat', id: 'key' }];
     loadMint = async () => {};
@@ -32,7 +40,9 @@ beforeEach(() => {
     setItem: (key: string, value: string) => storage.set(key, value),
     removeItem: (key: string) => storage.delete(key),
   });
-  sdk.decode.mockReset().mockReturnValue({ proofs: [proof(10)] });
+  sdk.decode.mockReset().mockReturnValue({ mint: getMintUrl(), proofs: [proof(10)] });
+  sdk.claim.mockReset().mockResolvedValue({ signatures: [{ amount: 9, id: 'key', C_: 'signature' }] });
+  sdk.restore.mockReset().mockResolvedValue({ outputs: [], signatures: [] });
   sdk.states.mockReset().mockResolvedValue([{ state: 'UNSPENT' }]);
   sdk.swap.mockReset().mockResolvedValue({ keep: [], send: [proof(9)] });
 });
@@ -47,10 +57,35 @@ function setup() {
     onReceived: amount => { received += amount; events.push(`received:${amount}`); },
     onReady: () => events.push('ready'),
   });
+  receiver.reset('session');
   return { receiver, events, sent, received: () => received };
 }
 
 describe('session sender', () => {
+  it('resumes the pending token after recreation even with zero balance and no video', async () => {
+    vi.useFakeTimers();
+    const sender = createCashuSender();
+    setProofs([proof(11)]);
+    sdk.swap.mockResolvedValue({ keep: [], send: [proof(8), proof(2)] });
+    await sender.prepare(10);
+    const first = sender.createSession({ sendMessage: vi.fn(), onMessage: () => {} }, { sessionId: 'session', intervalSecs: 1, chunkSats: 10 });
+    first.start();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(getBalance()).toBe(0);
+    first.stop();
+    const sent = vi.fn();
+    let incoming: (message: DataChannelMessage) => void = () => {};
+    const second = createCashuSender().createSession({ sendMessage: sent, onMessage: handler => { incoming = handler; } }, {
+      sessionId: 'session', intervalSecs: 1, chunkSats: 10, canPay: () => false,
+    });
+    second.start();
+    expect(sent).toHaveBeenCalledExactlyOnceWith({ type: 'token_payment', chunkId: 0, encodedToken: 'encoded' });
+    incoming({ type: 'payment_ack', chunkId: 0 });
+    expect(Object.values(readWalletJournal().outgoing)[0]).toEqual({ chunkId: 1, totalSatsPaid: 10, pending: null });
+    expect(getBalance()).toBe(0);
+    expect(sdk.swap).toHaveBeenCalledTimes(1);
+    second.stop();
+  });
   it('validates mint without preparing and rolls back a failed preparation', async () => {
     const sender = createCashuSender();
     expect(() => validateCashuSessionMint('https://other.example')).toThrow('Mint mismatch');
@@ -84,7 +119,7 @@ describe('session sender', () => {
     const paid = vi.fn();
     const state = vi.fn();
     const loop = sender.createSession({ sendMessage: sent, onMessage: handler => { incoming = handler; } }, {
-      intervalSecs: 1, chunkSats: 10, initialChunkId: 3, initialTotalSatsPaid: 30, onStateChange: state,
+      sessionId: 'session', intervalSecs: 1, chunkSats: 10, initialChunkId: 3, initialTotalSatsPaid: 30, onStateChange: state,
     });
     loop.onChunkPaid(paid);
     loop.start();
@@ -101,12 +136,106 @@ describe('session sender', () => {
 });
 
 describe('session receiver', () => {
+  it('restores a lost mint response from persisted outputs after receiver recreation', async () => {
+    const first = setup();
+    sdk.claim.mockRejectedValueOnce(new Error('response lost after mint committed'));
+    await first.receiver.receive(0, 'token');
+    const pending = Object.values(readWalletJournal().receipts)[0];
+    if (pending?.kind !== 'pending' || !pending.plan) throw new Error('Missing durable claim plan');
+    sdk.restore.mockResolvedValue({
+      outputs: pending.plan.outputs.map(output => output.message),
+      signatures: [{ amount: 9, id: 'key', C_: 'signature' }],
+    });
+    sdk.states.mockResolvedValue([{ state: 'SPENT' }]);
+    const resumed = setup();
+    await resumed.receiver.receive(0, 'token');
+    expect(resumed.sent).toEqual([{ type: 'payment_ack', chunkId: 0 }]);
+    expect(getBalance()).toBe(9);
+    expect(resumed.received()).toBe(9);
+    expect(sdk.claim).toHaveBeenCalledTimes(1);
+    setProofs([]);
+    const reloaded = setup();
+    await reloaded.receiver.receive(0, 'token');
+    expect(getBalance()).toBe(0);
+    expect(reloaded.received()).toBe(0);
+    expect(reloaded.sent).toEqual([{ type: 'payment_ack', chunkId: 0 }]);
+    expect(sdk.restore).toHaveBeenCalledTimes(1);
+  });
+
+  it('times out a hung swap without abandoning its saved recovery outputs', async () => {
+    vi.useFakeTimers();
+    const s = setup();
+    sdk.claim.mockReturnValue(new Promise(() => {}));
+    const attempt = s.receiver.receive(0, 'token');
+    await vi.advanceTimersByTimeAsync(10_000);
+    await attempt;
+    expect(s.sent[0]?.type).toBe('payment_pending');
+    const pending = Object.values(readWalletJournal().receipts)[0];
+    if (pending?.kind !== 'pending' || !pending.plan) throw new Error('Missing recovery plan');
+    sdk.restore.mockResolvedValue({ outputs: pending.plan.outputs.map(output => output.message), signatures: [{ amount: 9, id: 'key', C_: 'signature' }] });
+    await s.receiver.receive(0, 'token');
+    expect(getBalance()).toBe(9);
+    expect(s.sent.at(-1)?.type).toBe('payment_ack');
+    expect(sdk.claim).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a swap when its recovery plan cannot be persisted', async () => {
+    const s = setup();
+    const original = localStorage.setItem.bind(localStorage);
+    vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+      if (value.includes('blinded-')) throw new Error('Quota exceeded');
+      original(key, value);
+    });
+    await s.receiver.receive(0, 'token');
+    expect(sdk.claim).not.toHaveBeenCalled();
+    expect(getBalance()).toBe(0);
+    expect(s.sent[0]?.type).toBe('payment_pending');
+  });
+
+  it('recovers after the mint succeeds but local credit cannot be saved', async () => {
+    const s = setup();
+    const original = localStorage.setItem.bind(localStorage);
+    const write = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+      if (value.includes('"kind":"credited"')) throw new Error('Quota exceeded');
+      original(key, value);
+    });
+    await s.receiver.receive(0, 'token');
+    expect(getBalance()).toBe(0);
+    expect(s.sent[0]?.type).toBe('payment_pending');
+    const pending = Object.values(readWalletJournal().receipts)[0];
+    if (pending?.kind !== 'pending' || !pending.plan) throw new Error('Missing recovery plan');
+    write.mockRestore();
+    sdk.restore.mockResolvedValue({ outputs: pending.plan.outputs.map(output => output.message), signatures: [{ amount: 9, id: 'key', C_: 'signature' }] });
+    const resumed = setup();
+    await resumed.receiver.receive(0, 'token');
+    expect(getBalance()).toBe(9);
+    expect(sdk.claim).toHaveBeenCalledTimes(1);
+    expect(resumed.sent[0]?.type).toBe('payment_ack');
+  });
+
+  it('does not submit a payment which cannot cover the receiving fee', async () => {
+    const s = setup();
+    sdk.decode.mockReturnValue({ mint: getMintUrl(), proofs: [proof(1)] });
+    await s.receiver.receive(0, 'token');
+    expect(sdk.claim).not.toHaveBeenCalled();
+    expect(getBalance()).toBe(0);
+    expect(s.sent[0]?.type).toBe('payment_pending');
+  });
+
+  it('never claims mixed spent and unspent inputs', async () => {
+    const s = setup();
+    sdk.decode.mockReturnValue({ mint: getMintUrl(), proofs: [proof(8), proof(2)] });
+    sdk.states.mockResolvedValue([{ state: 'UNSPENT' }, { state: 'SPENT' }]);
+    await s.receiver.receive(0, 'token');
+    expect(sdk.claim).not.toHaveBeenCalled();
+    expect(s.sent[0]?.type).toBe('payment_pending');
+  });
   it('persists net sats before acknowledging the payment', async () => {
     const s = setup();
     sdk.states.mockImplementation(async () => { s.events.push('check'); return [{ state: 'UNSPENT' }]; });
-    sdk.swap.mockImplementation(async (amount: number) => {
-      s.events.push(`swap:${amount}`);
-      return { keep: [], send: [proof(9)] };
+    sdk.claim.mockImplementation(async () => {
+      s.events.push('swap:9');
+      return { signatures: [{ amount: 9, id: 'key', C_: 'signature' }] };
     });
     const unsubscribe = onBalanceChange(balance => s.events.push(`wallet:${balance}`));
     await s.receiver.receive(0, 'token');
@@ -117,31 +246,32 @@ describe('session receiver', () => {
   });
 
   it.each([
-    ['decode', 'decode_error: broken'],
-    ['spent', 'double_spend'],
-    ['check', 'state_check_error: broken'],
-    ['claim', 'broken'],
+    ['decode', 'invalid_token'],
+    ['spent', 'Mint settlement pending. Retrying the same payment.'],
+    ['check', 'Mint settlement pending. Retrying the same payment.'],
+    ['claim', 'Mint settlement pending. Retrying the same payment.'],
   ])('rejects %s without credit or counter changes', async (failure, reason) => {
     const s = setup();
     if (failure === 'decode') sdk.decode.mockImplementation(() => { throw new Error('broken'); });
     if (failure === 'spent') sdk.states.mockResolvedValue([{ state: 'SPENT' }]);
     if (failure === 'check') sdk.states.mockRejectedValue(new Error('broken'));
-    if (failure === 'claim') sdk.swap.mockRejectedValue(new Error('broken'));
+    if (failure === 'claim') sdk.claim.mockRejectedValue(new Error('broken'));
     await s.receiver.receive(0, 'token');
-    expect(s.sent).toEqual([{ type: 'payment_nack', chunkId: 0, reason }]);
+    expect(s.sent).toEqual([{ type: failure === 'decode' ? 'payment_nack' : 'payment_pending', chunkId: 0, reason }]);
     expect(s.received()).toBe(0);
     expect(getBalance()).toBe(0);
-    if (failure !== 'claim') expect(sdk.swap).not.toHaveBeenCalled();
+    if (failure !== 'claim') expect(sdk.claim).not.toHaveBeenCalled();
   });
 
-  it('allows pending proofs through the existing swap path and retries rejected chunks', async () => {
+  it('waits for pending proofs and retries only after they become unspent', async () => {
     const s = setup();
-    sdk.states.mockRejectedValueOnce(new Error('offline'));
+    sdk.states.mockResolvedValueOnce([{ state: 'PENDING' }]);
     await s.receiver.receive(0, 'token');
-    sdk.states.mockResolvedValue([{ state: 'PENDING' }]);
+    expect(sdk.claim).not.toHaveBeenCalled();
+    sdk.states.mockResolvedValue([{ state: 'UNSPENT' }]);
     await s.receiver.receive(0, 'token');
     expect(s.sent).toEqual([
-      { type: 'payment_nack', chunkId: 0, reason: 'state_check_error: offline' },
+      { type: 'payment_pending', chunkId: 0, reason: 'Mint settlement pending. Retrying the same payment.' },
       { type: 'payment_ack', chunkId: 0 },
     ]);
     expect(s.received()).toBe(9);
@@ -154,15 +284,16 @@ describe('session receiver', () => {
       sendMessage: message => replies.push(`${channel}:${message.type}`),
       onReceived: () => {}, onReady: () => {},
     });
-    let release!: (value: { keep: ReturnType<typeof proof>[]; send: ReturnType<typeof proof>[] }) => void;
-    const claim = new Promise<{ keep: ReturnType<typeof proof>[]; send: ReturnType<typeof proof>[] }>(resolve => { release = resolve; });
-    sdk.swap.mockReturnValue(claim);
+    receiver.reset('session');
+    let release!: (value: { signatures: { amount: number; id: string; C_: string }[] }) => void;
+    const claim = new Promise<{ signatures: { amount: number; id: string; C_: string }[] }>(resolve => { release = resolve; });
+    sdk.claim.mockReturnValue(claim);
     const first = receiver.receive(0, 'token');
     const second = receiver.receive(0, 'token');
     channel = 'new';
-    release({ keep: [], send: [proof(9)] });
+    release({ signatures: [{ amount: 9, id: 'key', C_: 'signature' }] });
     await Promise.all([first, second]);
-    expect(sdk.swap).toHaveBeenCalledTimes(1);
+    expect(sdk.claim).toHaveBeenCalledTimes(1);
     expect(replies).toEqual(['new:payment_ack', 'new:payment_ack']);
     expect(getBalance()).toBe(9);
   });
@@ -175,7 +306,7 @@ describe('session receiver', () => {
     sdk.states.mockRejectedValue(new Error('offline'));
     await s.receiver.receive(2, 'token');
     expect(sdk.decode).not.toHaveBeenCalled();
-    expect(sdk.swap).toHaveBeenCalledTimes(1);
+    expect(sdk.claim).toHaveBeenCalledTimes(1);
     expect(s.sent).toEqual([0, 1].map(() => ({ type: 'payment_ack', chunkId: 2 })));
     expect(s.received()).toBe(9);
     expect(getBalance()).toBe(0);
@@ -185,7 +316,7 @@ describe('session receiver', () => {
     const s = setup();
     await s.receiver.receive(0, 'token');
     await s.receiver.receive(0, 'other-token');
-    expect(sdk.swap).toHaveBeenCalledTimes(1);
+    expect(sdk.claim).toHaveBeenCalledTimes(1);
     expect(s.sent.at(-1)).toEqual({ type: 'payment_nack', chunkId: 0, reason: 'conflicting_chunk_token' });
   });
 
@@ -193,11 +324,12 @@ describe('session receiver', () => {
     const sendMessage = vi.fn().mockImplementationOnce(() => { throw new Error('closed channel'); });
     const onReceived = vi.fn();
     const receiver = createCashuReceiver({ sendMessage, onReceived, onReady: () => {} });
+    receiver.reset('session');
     await receiver.receive(0, 'token');
     await receiver.receive(0, 'token');
     expect(sendMessage).toHaveBeenCalledTimes(2);
     expect(onReceived).toHaveBeenCalledExactlyOnceWith(9);
-    expect(sdk.swap).toHaveBeenCalledTimes(1);
+    expect(sdk.claim).toHaveBeenCalledTimes(1);
     expect(getBalance()).toBe(9);
   });
 });
