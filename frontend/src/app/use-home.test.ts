@@ -13,12 +13,9 @@ vi.mock('../payments/cashu-home-wallet.js', () => ({ cashuHomeWallet: {
 
 it('cleans up on page exit and remounts on back-forward cache restoration without a wrapper', async () => {
   await import('../pages/home.js');
-  expect(document.body.firstElementChild?.tagName).toBe('H1');
-  document.querySelector<HTMLButtonElement>('#deposit-btn')!.click();
-  await nextTick();
-  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-  await nextTick();
-  expect(document.querySelector('#deposit-overlay')!.classList.contains('is-open')).toBe(false);
+  // Mounted straight onto <body>: no wrapper element, app bar renders first.
+  expect(document.body.firstElementChild?.tagName).toBe('HEADER');
+  expect(document.querySelector('#start-streaming-btn')).not.toBeNull();
   window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
   expect(unsubscribe).toHaveBeenCalledOnce();
   window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));

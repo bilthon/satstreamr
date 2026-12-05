@@ -1,0 +1,43 @@
+# Redesign implementation status
+
+The goal is to implement the local design reference at `design/reference/SPEC.md` without replacing real payments or video with prototype simulations. The reference directory is excluded from Git in this checkout. The redesign is in progress. The main navigation and paid streaming journey work, but the session-state checklist is not complete.
+
+## Implemented and exercised
+
+| Area | Current behavior | Evidence |
+| --- | --- | --- |
+| Landing | Marketing page at `/`, role selector, app links, mobile navigation | `e2e/tests/redesign.spec.ts` |
+| Routes | `/app`, `/app/live`, `/app/session`, and `/how-it-works` resolve in Vite development and preview | Development routes exercised by Playwright. Production build passes. |
+| Old invites | `/?join=` redirects to `/app?join=` and opens terms directly | `e2e/tests/redesign.spec.ts` |
+| Wallet | Native modal, Escape, focus containment, deposit, and withdrawal | `redesign.spec.ts`, `deposit.spec.ts`, `withdraw.spec.ts` |
+| Join top-up | A Lightning payment returns the viewer to terms with the credited balance | `e2e/tests/redesign.spec.ts` |
+| Go live | Chosen terms create the session. Authorized media transfers in memory without a second camera request. Mic off omits audio. | `redesign.spec.ts`, `screen-share.spec.ts`, `stream.spec.ts` |
+| Paid session | Both browsers receive video, viewer balance decreases, streamer receives payments, and Leave stops media | `e2e/tests/stream.spec.ts` |
+| Reload | Camera session restores membership and resumes payments. Invalid membership tokens are rejected. | `e2e/tests/rejoin.spec.ts` |
+| Tip sound | Sound plays on a receipt and mute persists | `e2e/tests/tip-sound.spec.ts` |
+| History | Empty state and five-at-a-time pagination | `frontend/src/app/HomeApp.test.ts` |
+
+Browser evidence is under `.verify-evidence/`, including mobile and desktop screenshots in `.verify-evidence/redesign/`. The payment tests use the isolated regtest stack, not production funds.
+
+## Remaining work against the spec
+
+- Go live still displays a placeholder rather than a live preview before starting. Permission errors need source-specific copy and a real retry action.
+- Screen-source and microphone choices are not restored after a full reload. The existing reload path requests camera and microphone. Do not treat screen reload as verified.
+- Session interruptions need the complete state model from `states.html`, including frozen video, exhausted balance, reconnect failure, peer departure, and their grace periods.
+- Verify and enforce the promise that the viewer never pays without incoming video. The successful-stream tests do not prove this invariant during interruptions.
+- Add in-session top-up in the side panel. The implemented top-up currently belongs to join confirmation.
+- Complete the session side panel, including payment recency, price details, and the ended-state wallet withdrawal action.
+- Match ceremony fade timing and sequencing to the spec. The inherited code still starts media alongside the ceremony.
+- Complete visual comparison for every state in `states.html`. Current screenshots cover the main pages, wallet, waiting session, and paid session, not every interruption.
+- Reconcile the older manual verification recipes with the new wallet controls. The committed Playwright tests use the current UI.
+
+## Verification commands
+
+With the isolated verification stack running:
+
+```sh
+cd frontend && npm run build && npm test
+cd ../e2e && npm test
+```
+
+This checkpoint does not represent a completed redesign or a deployment. Work continues on `feat/ui-redesign`, with `develop` as the intended PR base.

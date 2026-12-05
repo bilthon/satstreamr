@@ -11,6 +11,7 @@ import { useViewer } from './use-viewer.js';
 
 /** Composition-root dependencies: no SDK objects or bearer proofs enter view state. */
 export interface RoomServices {
+  takeInitialMedia?(): MediaStream | undefined;
   createClient(): SignalingClient;
   createPeer(): PeerConnection;
   createChannel(channel: RTCDataChannel): DataChannel;
@@ -263,7 +264,7 @@ export function useRoom(services: RoomServices, search: string) {
 
   function closeSummary(): void {
     clearSession();
-    services.navigate('/');
+    services.navigate('/app');
   }
 
   onMounted(() => {

@@ -9,7 +9,7 @@ import type { PeerConnection } from '../lib/peer-connection.js';
 import type { ReceiptCallbacks, SendingSessionOptions } from '../payments/session-payments.js';
 import type { DataChannelMessage } from '../types/data-channel.js';
 import { MintMismatchError } from '../lib/mint-guard.js';
-import { saveSession, loadSession } from '../lib/session-storage.js';
+import { saveSession, loadSession, saveStreamTerms } from '../lib/session-storage.js';
 
 const played: string[] = [];
 vi.stubGlobal('Audio', class {
@@ -161,6 +161,15 @@ it('selects tutor without a session query and creates only after Start Session',
   expect(root.querySelector<HTMLButtonElement>('#start-session-btn')!.disabled).toBe(true);
 });
 
+it('auto-creates the session from go-live terms without showing the rate form', async () => {
+  saveStreamTerms({ rateSats: 7, intervalSeconds: 30, freePreviewSeconds: 15 });
+  const h = harness();
+  h.connect();
+  await flush();
+  expect(h.send).toHaveBeenCalledWith({ type: 'create_session', mintUrl: 'https://mint.test', rateSatsPerInterval: 7, intervalSeconds: 30, freeSeconds: 15 });
+  expect(root.querySelector('#rate-config')!.getAttribute('style')).toContain('display: none');
+});
+
 const el = <T extends HTMLElement = HTMLElement>(id: string): T => root.querySelector<T>(`#${id}`)!;
 async function click(id: string): Promise<void> { el(id).click(); await flush(); }
 async function input(id: string, value: string): Promise<void> {
@@ -264,7 +273,7 @@ it('keeps both video nodes and srcObject stable through rate, ceremony, receipt 
   expect(el('go-live-count').textContent).toBe('3');
   await vi.advanceTimersByTimeAsync(3400);
   await flush();
-  expect(el('invite-url').textContent).toContain('/room.html?session=demo');
+  expect(el('invite-url').textContent).toContain('/app?join=');
   h.message({ type: 'viewer_joined', viewerId: 'viewer' });
   await flush();
   expect(h.peer.createPaymentChannel.mock.invocationCallOrder[0]).toBeLessThan(h.peer.createOffer.mock.invocationCallOrder[0]!);
@@ -284,7 +293,7 @@ it('keeps both video nodes and srcObject stable through rate, ceremony, receipt 
   h.message({ type: 'session_ended' });
   expect(JSON.parse(localStorage.getItem('satstreamr_session_history')!).length).toBe(1);
   await click('summary-close-btn');
-  expect(h.services.navigate).toHaveBeenCalledWith('/');
+  expect(h.services.navigate).toHaveBeenCalledWith('/app');
   expect(loadSession()).toBeNull();
 });
 
@@ -369,7 +378,7 @@ it('saves the invite URL with a created tutor session', async () => {
   await click('start-session-btn');
   h.message(created);
   await flush();
-  expect(loadSession()?.inviteUrl).toContain('session=demo');
+  expect(loadSession()?.inviteUrl).toContain('/app?join=');
 });
 
 it('shows empty-wallet guidance without starting payments', async () => {
@@ -417,12 +426,27 @@ it('renders pending invite consent before connection and cancels without chargin
   expect(el('join-confirm-mint').querySelector('img')).toBeNull();
   h.connect();
   await click('join-confirm-cancel');
-  expect(h.services.navigate).toHaveBeenCalledWith('/');
+  expect(h.services.navigate).toHaveBeenCalledWith('/app');
   expect(h.client.disconnect).toHaveBeenCalled();
   expect(h.send).toHaveBeenCalledWith({ type: 'end_session', sessionId: 'demo' });
   expect(h.services.sender.prepare).not.toHaveBeenCalled();
   expect(h.peer.initMedia).not.toHaveBeenCalled();
   expect(sessionStorage.getItem('pending_join')).toBeNull();
+});
+
+it('honours prior consent from /app and joins without a second prompt', async () => {
+  vi.useFakeTimers();
+  sessionStorage.setItem('pending_join', JSON.stringify({ rateSatsPerInterval: 2, intervalSeconds: 10, mintUrl: 'https://mint.test', consented: true }));
+  const h = harness('?session=demo');
+  await flush();
+  // The viewer already accepted the terms on /app, so no dialog appears.
+  expect(el('join-confirm-overlay').classList.contains('hidden')).toBe(true);
+  h.connect();
+  h.message(created);
+  await flush();
+  // Wallet preparation proceeds automatically on the authoritative session info.
+  expect(h.services.sender.prepare).toHaveBeenCalledWith(2);
+  expect(sessionStorage.getItem('pending_join')).not.toBeNull();
 });
 
 it('blocks a mint mismatch and preserves the empty session query viewer role', async () => {

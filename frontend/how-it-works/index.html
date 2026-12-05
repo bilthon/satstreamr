@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>How Satstreamr Works — Cashu and Lightning Streaming Payments</title>
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="canonical" href="https://satstreamr.com/how-it-works" />
+    <meta name="theme-color" content="#10d9a0" />
+    <meta name="description" content="How Satstreamr works: peer-to-peer video with Cashu ecash micropayments over WebRTC. Lightning is used only to deposit and withdraw." />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Satstreamr" />
+    <meta property="og:title" content="How Satstreamr Works — Cashu and Lightning Streaming Payments" />
+    <meta property="og:description" content="How Satstreamr works: peer-to-peer video with Cashu ecash micropayments over WebRTC. Lightning is used only to deposit and withdraw." />
+    <meta property="og:url" content="https://satstreamr.com/how-it-works" />
+    <meta property="og:image" content="https://satstreamr.com/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Satstreamr — streaming payments with Cashu and Lightning" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="How Satstreamr Works — Cashu and Lightning Streaming Payments" />
+    <meta name="twitter:description" content="How Satstreamr works: peer-to-peer video with Cashu ecash micropayments over WebRTC. Lightning is used only to deposit and withdraw." />
+    <meta name="twitter:image" content="https://satstreamr.com/og-image.png" />
+    <meta name="twitter:image:alt" content="Satstreamr — streaming payments with Cashu and Lightning" />
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebPage",
+      "name": "How Satstreamr Works",
+      "url": "https://satstreamr.com/how-it-works",
+      "description": "Technical explanation of how Satstreamr combines WebRTC video with Cashu ecash micropayments for per-minute streaming payments. Lightning is used only to deposit and withdraw.",
+      "isPartOf": {
+        "@type": "WebApplication",
+        "name": "Satstreamr",
+        "url": "https://satstreamr.com/"
+      }
+    }
+    </script>
+    <link rel="stylesheet" href="/src/styles/components.css" />
+    <style>
+      /* How-it-works only rules (design/reference/how-it-works.html) */
+      .flow { position: relative; height: 330px; overflow: hidden; }
+      .node { position: absolute; width: 25%; box-sizing: border-box; border-radius: var(--r-lg); background: var(--bg); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 8px; }
+      .node strong { font-size: clamp(13px, 2.4vw, 17px); }
+      .node span { font-size: clamp(11px, 1.8vw, 13px); color: var(--muted); }
+      .viewer { left: 0; top: 50px; height: 130px; border: 1px solid rgba(16, 217, 160, .5); }
+      .streamer { right: 0; top: 50px; height: 130px; border: 1px solid rgba(247, 147, 26, .55); }
+      .mint { right: 0; top: 240px; height: 80px; flex-direction: row; background: rgba(222, 192, 152, .06); border: 1px solid rgba(222, 192, 152, .35); }
+      .lane { position: absolute; left: 26%; right: 26%; border-top: 1px dashed; }
+      .lane-label { position: absolute; left: 26%; right: 26%; text-align: center; font-size: clamp(10px, 1.7vw, 12px); color: var(--muted); letter-spacing: .04em; }
+      .vid { position: absolute; top: 72px; left: 68%; width: 64px; height: 24px; border-radius: 6px; background: var(--teal); color: var(--bg); display: grid; place-items: center; font: 700 12px var(--font-mono); opacity: 0; animation: vid 4s ease-in-out infinite; }
+      .tok { position: absolute; top: 134px; left: 27%; width: 28px; height: 32px; image-rendering: pixelated; opacity: 0; filter: drop-shadow(0 0 8px rgba(227, 203, 166, .7)); animation: tok 4s ease-in-out infinite; }
+      .swap { position: absolute; top: 150px; right: calc(12.5% - 6px); width: 12px; height: 12px; border-radius: 50%; background: var(--cashu); opacity: 0; animation: swap 4s ease-in-out infinite; }
+      .ack { position: absolute; top: 140px; left: 68%; width: 20px; height: 20px; border-radius: 50%; background: rgba(16, 217, 160, .2); border: 1px solid var(--teal); display: grid; place-items: center; opacity: 0; animation: ack 4s ease-in-out infinite; }
+      @keyframes vid { 0% { left: 68%; opacity: 0 } 4% { opacity: 1 } 30% { left: 28%; opacity: 1 } 34%, 100% { left: 28%; opacity: 0 } }
+      @keyframes tok { 0%, 34% { left: 27%; opacity: 0 } 37% { opacity: 1 } 60% { left: 68%; opacity: 1 } 63%, 100% { left: 68%; opacity: 0 } }
+      @keyframes swap { 0%, 62% { top: 150px; opacity: 0 } 64% { opacity: 1 } 72% { top: 236px; opacity: 1 } 80% { top: 150px; opacity: 1 } 82%, 100% { top: 150px; opacity: 0 } }
+      @keyframes ack { 0%, 81% { left: 68%; opacity: 0 } 83% { opacity: 1 } 98% { left: 28%; opacity: 1 } 100% { left: 28%; opacity: 0 } }
+      @keyframes step1 { 0%, 33% { color: var(--teal) } 34%, 100% { color: var(--muted) } }
+      @keyframes step2 { 0%, 34% { color: var(--muted) } 35%, 62% { color: var(--orange) } 63%, 100% { color: var(--muted) } }
+      @keyframes step3 { 0%, 62% { color: var(--muted) } 63%, 81% { color: var(--cashu) } 82%, 100% { color: var(--muted) } }
+      @keyframes step4 { 0%, 81% { color: var(--muted) } 82%, 100% { color: var(--teal) } }
+      .log { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; padding: 14px 18px; border-radius: var(--r-md); background: var(--bg); font: 14px var(--font-mono); color: var(--muted); }
+      .log .s1 { animation: step1 4s linear infinite } .log .s2 { animation: step2 4s linear infinite } .log .s3 { animation: step3 4s linear infinite } .log .s4 { animation: step4 4s linear infinite }
+      @media (prefers-reduced-motion: reduce) { .vid, .tok, .swap, .ack { opacity: 1 } }
+      .phase { flex: 1 1 260px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: clamp(22px, 4vw, 28px); display: flex; flex-direction: column; gap: 12px; }
+      .phase p, .trust p, .arch p { font-size: 15px; line-height: 1.6; color: var(--muted); }
+      .tag { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+      .tag.ln { background: rgba(247, 147, 26, .12); color: var(--orange); }
+      .tag.cashu { background: rgba(222, 192, 152, .12); color: var(--cashu); }
+      .trust { flex: 1 1 440px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: clamp(22px, 4vw, 28px); display: flex; flex-direction: column; gap: 10px; }
+      .trust.warn { background: rgba(247, 147, 26, .06); border-color: rgba(247, 147, 26, .3); }
+      .arch { flex: 1 1 240px; display: flex; flex-direction: column; gap: 8px; }
+      table.compare { width: 100%; min-width: 440px; border-collapse: collapse; font-size: 15px; }
+      .compare th { padding: 12px; text-align: left; font-size: 13px; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+      .compare td { padding: 16px 12px; border-top: 1px solid var(--line); }
+      .compare td:first-child, .compare th:first-child { padding-left: 0; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <script type="module" src="/src/pages/how-it-works.ts"></script>
+  </body>
+</html>

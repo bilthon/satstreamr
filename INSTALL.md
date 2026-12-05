@@ -288,16 +288,16 @@ Do not replace the existing `/ws` or `/mint/` locations. Only add the `www` serv
    - Add a Domain property for `satstreamr.com` (covers apex and `www`) or a URL-prefix property for `https://satstreamr.com/`.
    - Verify with the DNS TXT record Google shows. Add that TXT at Cloudflare.
    - Submit `https://satstreamr.com/sitemap.xml`.
-   - Inspect `https://satstreamr.com/` and `https://satstreamr.com/about.html` once the new build is live.
+   - Inspect `https://satstreamr.com/` and `https://satstreamr.com/how-it-works` once the new build is live.
 
 ## Verify
 
 1. Open `https://satstreamr.example.com` in a browser
 2. Check the browser console — the signaling WebSocket should connect to `wss://satstreamr.example.com/ws`
-3. Deposit sats via Lightning, start a session as tutor, join from another device as viewer
+3. Deposit sats via Lightning, go live as the streamer, join from another device as viewer
 4. Confirm video streams and Cashu micropayments flow correctly
 5. `curl -sI https://www.satstreamr.example.com/` returns `301` to `https://satstreamr.example.com/`
-6. `https://satstreamr.example.com/robots.txt` links to `sitemap.xml`, and that sitemap lists `/` and `/about.html`
+6. `https://satstreamr.example.com/robots.txt` links to `sitemap.xml`, and that sitemap lists `/` and `/how-it-works`
 
 ## Environment variables reference
 

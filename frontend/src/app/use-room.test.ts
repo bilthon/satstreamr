@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
-import markup from '../../room.html?raw';
+import markup from '../../app/session/index.html?raw';
 import type { SignalingMessage } from '../types/signaling.js';
 
 const mock = vi.hoisted(() => ({
@@ -61,7 +61,7 @@ afterEach(() => {
 });
 
 it('characterizes tutor rate consent, fees and the default create-session message', async () => {
-  window.history.replaceState({}, '', '/room.html');
+  window.history.replaceState({}, '', '/app/session');
   await import('../pages/room.js');
   mock.connect();
   await flush();
@@ -82,13 +82,12 @@ it('characterizes tutor rate consent, fees and the default create-session messag
 });
 
 it('characterizes viewer manual join without media or preparation before consent', async () => {
-  window.history.replaceState({}, '', '/room.html?session=demo');
+  window.history.replaceState({}, '', '/app/session?session=demo');
   await import('../pages/room.js');
   mock.connect();
   mock.message({ type: 'session_created', sessionId: 'demo', peerId: 'slot-1', rejoinToken: 'viewer-token', mintUrl: 'https://mint.test', rateSatsPerInterval: 2, intervalSeconds: 10, freeSeconds: 60 });
   await flush();
   expect(el('rate-config').style.display).toBe('none');
-  expect(el('session-display').textContent).toBe('Session: demo');
   expect(el('join-confirm-overlay').classList.contains('hidden')).toBe(false);
   expect(el('join-confirm-rate').textContent).toBe('2 S every 10s');
   expect(el('join-confirm-free').textContent).toBe('Free for 60s, then the rate below.');
@@ -99,7 +98,7 @@ it('characterizes viewer manual join without media or preparation before consent
 });
 
 it('disposes the room on pagehide and creates a fresh view after bfcache restoration', async () => {
-  window.history.replaceState({}, '', '/room.html');
+  window.history.replaceState({}, '', '/app/session');
   await import('../pages/room.js');
   const video = el('local-video');
   window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
@@ -108,5 +107,5 @@ it('disposes the room on pagehide and creates a fresh view after bfcache restora
   window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
   await flush();
   expect(el('local-video')).not.toBe(video);
-  expect(document.body.firstElementChild?.tagName).toBe('H1');
+  expect(document.body.firstElementChild?.tagName).toBe('HEADER');
 });

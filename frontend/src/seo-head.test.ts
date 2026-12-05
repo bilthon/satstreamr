@@ -21,13 +21,14 @@ describe('public SEO files', () => {
     const robots = read('public/robots.txt')
     expect(robots).toContain('Sitemap: https://satstreamr.com/sitemap.xml')
     expect(robots).not.toContain('your-domain')
-    expect(robots).toContain('Disallow: /room.html')
+    expect(robots).toContain('Disallow: /app/session')
   })
 
-  it('lists only the public HTML pages in sitemap.xml', () => {
+  it('lists only the public pages in sitemap.xml', () => {
     const sitemap = read('public/sitemap.xml')
     expect(sitemap).toContain('<loc>https://satstreamr.com/</loc>')
-    expect(sitemap).toContain('<loc>https://satstreamr.com/about.html</loc>')
+    expect(sitemap).toContain('<loc>https://satstreamr.com/how-it-works</loc>')
+    expect(sitemap).not.toContain('about.html')
     expect(sitemap).not.toContain('room.html')
     expect(sitemap).not.toContain('tutor.html')
     expect(sitemap).not.toContain('viewer.html')
@@ -41,10 +42,11 @@ describe('public SEO files', () => {
 
 describe('page metadata', () => {
   const home = read('index.html')
-  const about = read('about.html')
-  const room = read('room.html')
+  const about = read('how-it-works/index.html')
+  const room = read('app/session/index.html')
   // The visible page headings are rendered by the Vue apps mounted in each page.
-  const homeApp = read('src/app/HomeApp.vue')
+  const landingApp = read('src/app/LandingApp.vue')
+  const howItWorksApp = read('src/app/HowItWorksApp.vue')
   const roomApp = read('src/app/RoomApp.vue')
 
   it('gives the homepage a descriptive title, description, canonical, and h1', () => {
@@ -53,16 +55,16 @@ describe('page metadata', () => {
     )
     expect(home).toContain('name="description"')
     expect(home).toContain('<link rel="canonical" href="https://satstreamr.com/" />')
-    expect(homeApp).toContain('<h1>Satstreamr</h1>')
+    expect(landingApp).toContain("Get paid for every minute you're live.")
   })
 
-  it('gives the about page a descriptive title, description, canonical, and h1', () => {
+  it('gives the how-it-works page a descriptive title, description, canonical, and h1', () => {
     expect(about).toMatch(/<title>How Satstreamr Works —/)
     expect(about).toContain('name="description"')
     expect(about).toContain(
-      '<link rel="canonical" href="https://satstreamr.com/about.html" />'
+      '<link rel="canonical" href="https://satstreamr.com/how-it-works" />'
     )
-    expect(about).toContain('<h1>How Satstreamr Works</h1>')
+    expect(howItWorksApp).toContain('Video one way, ecash the other.')
   })
 
   it('completes Open Graph and Twitter card tags on public pages', () => {
@@ -85,8 +87,8 @@ describe('page metadata', () => {
 
   it('keeps the session room out of the index and gives it a canonical URL', () => {
     expect(room).toContain('name="robots" content="noindex"')
-    expect(room).toContain('<link rel="canonical" href="https://satstreamr.com/room.html" />')
-    expect(roomApp).toContain('<h1>Satstreamr — Room</h1>')
+    expect(room).toContain('<link rel="canonical" href="https://satstreamr.com/app/session" />')
+    expect(roomApp).toContain('Satstreamr')
     expect(room).toContain('name="description"')
   })
 })

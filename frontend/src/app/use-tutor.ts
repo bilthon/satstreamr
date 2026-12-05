@@ -1,6 +1,6 @@
 import type { CashOut, CashOutQuote } from '../payments/session-payments.js';
 import type { DataChannel } from '../lib/data-channel.js';
-import { saveSession, loadSession, clearSession } from '../lib/session-storage.js';
+import { saveSession, loadSession, clearSession, loadStreamTerms, clearStreamTerms } from '../lib/session-storage.js';
 import { createInviteUrl } from '../lib/session-invite.js';
 import { wireSharedPeerHandlers } from '../lib/peer-setup.js';
 import { playTipSound } from '../lib/tip-sound.js';
@@ -12,7 +12,7 @@ export function useTutor(room: RoomContext): RoomActions {
   const client = services.createClient();
   let peer = services.createPeer();
   let iceServers: RTCIceServer[] | undefined;
-  let localStream: MediaStream | null = null;
+  let localStream: MediaStream | null = services.takeInitialMedia?.() ?? null;
   let dataChannel: DataChannel | null = null;
   let signalingReady = false;
   let startRequested = false;
@@ -66,7 +66,7 @@ export function useTutor(room: RoomContext): RoomActions {
 
   async function startMedia(): Promise<void> {
     try {
-      const stream = await peer.initMedia();
+      const stream = localStream ?? await peer.initMedia();
       // A permission prompt can resolve after Leave/unmount. Do not leak tracks.
       if (!active()) {
         stream.getTracks().forEach(track => track.stop());
@@ -318,6 +318,19 @@ export function useTutor(room: RoomContext): RoomActions {
   }
 
   setupPeer();
+
+  // Terms chosen on the go-live page replace the in-room rate form: the session
+  // auto-creates with them once, and they never change after this navigation.
+  const goLiveTerms = loadStreamTerms();
+  if (goLiveTerms !== null) {
+    state.rateSats = String(goLiveTerms.rateSats);
+    state.rateInterval = String(goLiveTerms.intervalSeconds);
+    state.freeSeconds = String(goLiveTerms.freePreviewSeconds);
+    state.rateVisible = false;
+    startRequested = true;
+    clearStreamTerms();
+  }
+
   void services.wallet.estimateReceiptFee().then(fee => {
     if (room.alive()) state.receiptFee = fee;
   }).catch(error => {

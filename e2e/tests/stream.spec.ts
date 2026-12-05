@@ -23,17 +23,17 @@ async function liveVideo(page: Page) {
 test('tutor invites a funded viewer, streams video, receives timed payments and ends cleanly', async ({ tutor, viewer }) => {
   const startProof = evidence('start-streaming');
   const joinProof = evidence('join-stream');
-  await expect(tutor.locator('#balance-display')).toHaveText('0 S');
+  await expect(tutor.locator('#bar-balance')).toHaveText('0 S');
   const { invoice, payment } = await fundViewer(viewer, 1000);
   await joinProof.text('pay-command.txt', `bash infra/verify/pay-invoice.sh '${invoice}'\n`);
   await joinProof.text('pay.txt', payment);
   const invite = await startStream(tutor);
   await startProof.page(tutor, 'invite');
-  await startProof.text('actions.txt', `Click Start Streaming; verify room.html without session; click Start Session.\nInvite: ${invite}\nSecond read: ${await tutor.locator('#invite-url').innerText()}\n`);
-  // Default rate is preserved: two sats every ten seconds, no free preview.
+  await startProof.text('actions.txt', `Click Start streaming; set 2 sats every 10 seconds on /app/live; click Start stream and get link.\nInvite: ${invite}\nSecond read: ${await tutor.locator('#invite-url').innerText()}\n`);
+  // The chosen price survives the setup-to-session handoff and invite encoding.
   await joinStream(viewer, invite, async () => {
-    await expect(viewer.locator('#join-confirm-balance')).toHaveText('1,000 S');
-    await expect(viewer.locator('#join-confirm-rate')).toHaveText('2 S every 10s');
+    await expect(viewer.locator('#cstep-confirm .kv')).toContainText('1,000 S');
+    await expect(viewer.locator('.price-hero .big')).toHaveText('2 S every 10 s');
     await expect(tutor.locator('#sats-received')).toHaveText('0');
     await joinProof.page(viewer, 'confirm');
   });
@@ -59,7 +59,7 @@ test('tutor invites a funded viewer, streams video, receives timed payments and 
   await joinProof.text('payments.txt', `Tutor URL: ${tutor.url()}\nViewer URL: ${viewer.url()}\nPrepared budget (after mint splitting fees): ${preparedBudget}\nFirst receipt: ${firstReceived}; budget: ${firstBudget}\nNext receipt: ${nextReceived}; budget: ${nextBudget}\nBoth local and remote videos have live video tracks, decoded frames and nonzero width.\n`);
   await startProof.page(tutor, 'paid');
   await joinProof.page(viewer, 'paid');
-  await viewer.getByRole('button', { name: 'Leave Session', exact: true }).click();
+  await viewer.getByRole('button', { name: 'Leave', exact: true }).click();
   for (const page of [viewer, tutor]) {
     await expect(page.getByRole('dialog', { name: 'Session ended' })).toBeVisible();
     await expect.poll(() => page.locator('#local-video').evaluate((node: HTMLVideoElement) => {
@@ -73,8 +73,8 @@ test('tutor invites a funded viewer, streams video, receives timed payments and 
   await expect(tutor.locator('#summary-sats')).toHaveText(String(nextReceived));
   await joinProof.page(viewer, 'ended');
   await startProof.page(tutor, 'ended');
-  await viewer.getByRole('dialog', { name: 'Session ended' }).getByRole('button', { name: 'Close', exact: true }).click();
-  await expect(viewer).toHaveURL('https://consumer.localhost:5174/');
-  await expect(viewer.locator('#balance-display')).toHaveText(`${nextBudget} S`);
-  await joinProof.text('actions.txt', `Enter session from ${invite}; click Join; inspect idle channel and unchanged 1,000 S balance; click Accept & Join; observe two timed receipts; click Leave Session; close summary.\nSecond read at ${viewer.url()}: ${await viewer.locator('#balance-display').innerText()}\nCancel case not exercised in this acceptance journey.\n`);
+  await viewer.getByRole('dialog', { name: 'Session ended' }).getByRole('button', { name: 'Back to app', exact: true }).click();
+  await expect(viewer).toHaveURL('https://consumer.localhost:5174/app');
+  await expect(viewer.locator('#bar-balance')).toHaveText(`${nextBudget} S`);
+  await joinProof.text('actions.txt', `Open ${invite} on viewer origin; inspect terms and unchanged 1,000 S balance; click Join stream; observe two timed receipts; click Leave; return to app.\nSecond read at ${viewer.url()}: ${await viewer.locator('#bar-balance').innerText()}\nCancel case not exercised in this acceptance journey.\n`);
 });

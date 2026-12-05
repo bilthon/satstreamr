@@ -47,7 +47,7 @@ test('tutor reload rejoins the same slot with its saved token', async ({ tutor, 
   try {
     await fundViewer(viewer, 1000);
     const invite = await startStream(tutor);
-    const sessionId = new URL(invite).searchParams.get('session');
+    const sessionId = await tutor.locator('#invite-session-id').innerText();
     await joinStream(viewer, invite);
     await expect.poll(() => received(tutor), { timeout: 20_000 }).toBeGreaterThan(0);
     const before = await savedSession(tutor);
@@ -66,7 +66,7 @@ test('tutor reload rejoins the same slot with its saved token', async ({ tutor, 
     ]));
     expect(frames.slice(boundary).some(frame => frame.code === 'REJOIN_UNAUTHORIZED')).toBe(false);
     await expect(tutor).toHaveURL(roomUrl);
-    await expect(tutor.getByRole('button', { name: 'Start Session', exact: true })).toBeHidden();
+    await expect(tutor.getByRole('button', { name: 'Start session', exact: true })).toBeHidden();
     expect(await savedSession(tutor)).toMatchObject({ sessionId, peerId: before.peerId, tokenPresent: true });
     await proof.page(tutor, 'token-rejoined');
   } finally {
@@ -82,7 +82,7 @@ test('tutor reload restores the room and viewer payments resume', async ({ tutor
   try {
     await fundViewer(viewer, 1000);
     const invite = await startStream(tutor);
-    const sessionId = new URL(invite).searchParams.get('session');
+    const sessionId = await tutor.locator('#invite-session-id').innerText();
     await joinStream(viewer, invite);
     await expect.poll(() => received(tutor), { timeout: 20_000 }).toBeGreaterThan(0);
     const beforeTotal = await received(tutor);
@@ -102,7 +102,7 @@ test('tutor reload restores the room and viewer payments resume', async ({ tutor
         sessionId, peerId: before.peerId, tokenPresent: true, tokenLength: before.tokenLength }),
     ]));
     await expect(tutor).toHaveURL(roomUrl);
-    await expect(tutor.getByRole('button', { name: 'Start Session', exact: true })).toBeHidden();
+    await expect(tutor.getByRole('button', { name: 'Start session', exact: true })).toBeHidden();
     // Tutor URLs have no session query; the restored invite card identifies the room (#84).
     await expect(tutor.locator('#invite-session-id')).toHaveText(sessionId!);
     await expect(tutor.locator('#invite-url')).toHaveText(invite);
@@ -154,7 +154,7 @@ test('bad saved tutor token is refused and clears the saved session', async ({ t
     await expect.poll(() => savedSession(tutor)).toBeNull();
     await expect(tutor.locator('#status')).toHaveText('connected -- configure rate and click Start Session');
     await expect(tutor.locator('#rate-config')).toBeVisible();
-    await expect(tutor.getByRole('button', { name: 'Start Session', exact: true })).toBeEnabled();
+    await expect(tutor.getByRole('button', { name: 'Start session', exact: true })).toBeEnabled();
     expect(frames.slice(boundary).some(frame => frame.type === 'session_rejoined')).toBe(false);
   } finally {
     await proof.text('bad-token-frames.json', json(frames));

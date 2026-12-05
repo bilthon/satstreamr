@@ -5,7 +5,7 @@ description: "Drive the Satstreamr web app against an isolated regtest stack (bi
 
 # Verify Satstreamr
 
-Satstreamr's user surface is the Vite web app. The home page is `index.html`. The room page is `room.html`. A `?session=` query makes the room a viewer. Without it, the room is the tutor.
+Satstreamr's user surface is the Vite web app. The landing page is `/`; the wallet/home app is `/app`; the go-live setup page is `/app/live`; the session page is `/app/session`. A `?session=` query makes the session page a viewer. Without it, the session page is the streamer (tutor internally). The technical page is `/how-it-works`. Old entry points (`room.html`, `about.html`, `tutor.html`, `viewer.html`) redirect to the new routes.
 
 The regtest network for a verification run is Docker project `satstreamr-verify`. It is not Polar, and it is not `infra/docker-compose.yml`. Polar already publishes LND REST on 8081 and 8082. The developer's Nutshell already listens on 3338, the developer's frontend on 5173, and the developer's signaling server on 8080. This skill never stops those processes.
 

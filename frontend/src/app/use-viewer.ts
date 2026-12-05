@@ -16,6 +16,7 @@ export function useViewer(room: RoomContext): RoomActions {
   let invitedRate: number | null = null;
   let invitedInterval: number | null = null;
   let invitedMint: string | null = null;
+  let invitedConsent = false;
   let confirmationShown = false;
   let assignedPeerId = '';
   let assignedRejoinToken = '';
@@ -39,6 +40,7 @@ export function useViewer(room: RoomContext): RoomActions {
       if (typeof pending['intervalSeconds'] === 'number') interval = invitedInterval = pending['intervalSeconds'];
       if (typeof pending['freeSeconds'] === 'number' && pending['freeSeconds'] >= 0) freeSeconds = Math.floor(pending['freeSeconds']);
       if (typeof pending['mintUrl'] === 'string') invitedMint = pending['mintUrl'];
+      if (pending['consented'] === true) invitedConsent = true;
     }
   } catch {
     // Unavailable or malformed invite storage remains non-fatal.
@@ -62,7 +64,9 @@ export function useViewer(room: RoomContext): RoomActions {
     } else {
       state.joinDuration = balance === 0 ? '0 — deposit first' : '—';
     }
-    if (confirmationShown) return;
+    // A viewer who accepted the terms on /app never sees a second prompt; the
+    // dialog fields are still populated in case other code reads them.
+    if (confirmationShown || invitedConsent) return;
     confirmationShown = true;
     state.joinVisible = true;
     room.focusJoin();
@@ -76,8 +80,11 @@ export function useViewer(room: RoomContext): RoomActions {
 
   // Preserve invite-before-socket consent presentation. No media or wallet
   // preparation happens until the same decision promise resolves to true.
+  // A viewer who already accepted the terms on /app carries consent forward,
+  // so the session page honours it instead of prompting a second time.
   if (invitedRate !== null && invitedInterval !== null) {
-    showConfirm(invitedRate, invitedInterval, invitedMint);
+    if (invitedConsent) decide(true);
+    else showConfirm(invitedRate, invitedInterval, invitedMint);
   }
   let peer = services.createPeer();
   let tutorOfferArrived = false;
@@ -114,8 +121,10 @@ export function useViewer(room: RoomContext): RoomActions {
     if (!active()) return;
     state.budget = balance;
     const remaining = rate <= 0 || interval <= 0 ? Infinity : Math.floor(balance / rate) * interval;
+    // Warn once less than three minutes of paid time remains; the final
+    // ten-second countdown still takes over below.
     if (remaining <= 10) enterPhase('countdown', remaining);
-    else if (remaining <= 60) enterPhase('warning');
+    else if (remaining < 180) enterPhase('warning');
     else enterPhase('normal');
     state.duration = rate <= 0 || interval <= 0 ? '—' : `~${Math.floor(balance / rate * interval / 60)} min at current rate`;
   }
@@ -169,7 +178,7 @@ export function useViewer(room: RoomContext): RoomActions {
     } catch {
       // Optional invite storage can be unavailable.
     }
-    services.navigate('/');
+    services.navigate('/app');
   }
 
   function setupPeer(): void {
