@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
+import SessionTopup from './SessionTopup.vue';
 import { formatElapsed, useRoom, type RoomServices } from './use-room.js';
 import { TIP_SOUNDS, loadTipSound, playTipSound, previewTipSound, saveTipSound, type TipSoundPreference } from '../lib/tip-sound.js';
 
@@ -24,7 +25,10 @@ const {
   payInvoice,
   finishCeremony,
   resumeMedia,
+  topUp,
 } = useRoom(props.services, props.search);
+
+const topupOpen = ref(false);
 
 const cashoutAvailable = computed(() => {
   const funds = r.cashoutFunds;
@@ -223,6 +227,11 @@ const tipSoundChoice = computed({
           <span id="countdown-display"><template v-if="r.countdown !== null"><span class="count-digit" :key="r.countdown">{{ r.countdown }}</span>s</template></span>
         </div>
       </div>
+
+      <template v-if="r.role === 'viewer' && r.statsVisible && !r.summaryVisible">
+        <SessionTopup v-if="topupOpen" :rate="r.joinRate" :interval="r.joinInterval" :deposit="topUp" @close="topupOpen = false" />
+        <button v-else id="session-topup-btn" class="btn btn-outline-teal" type="button" @click="topupOpen = true">{{ r.lowFunds === 'normal' ? 'Top up' : 'Top up without leaving' }}</button>
+      </template>
 
       <p id="error" class="note neutral" :style="{ display: r.error ? 'block' : 'none' }">{{ r.error }}</p>
     </aside>

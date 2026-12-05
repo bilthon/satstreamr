@@ -101,6 +101,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
   }
   let peer = options?.distinctPeers ? undefined : makePeer();
   const services: RoomServices = {
+    deposit: vi.fn().mockResolvedValue('paid'),
     createClient: () => client as unknown as SignalingClient,
     createPeer: () => {
       if (!options?.distinctPeers) return peer as unknown as PeerConnection;
@@ -214,6 +215,28 @@ it('gates new payments on video, signaling and the open channel', async () => {
   expect(h.canPay()).toBe(true);
   Object.defineProperty(raw, 'readyState', { value: 'closed' });
   expect(h.canPay()).toBe(false);
+});
+
+it('keeps video mounted and gates debits while a session top-up prepares new chunks', async () => {
+  const h = harness('?session=demo');
+  await acceptViewer(h);
+  h.openChannel();
+  await flush();
+  const video = el('remote-video');
+  let prepared!: (chunks: number) => void;
+  vi.mocked(h.services.sender.prepare).mockReturnValueOnce(new Promise(resolve => { prepared = resolve; }));
+  await click('session-topup-btn');
+  const generate = [...el('session-topup').querySelectorAll('button')].find(button => button.textContent === 'Get invoice');
+  generate!.click();
+  await flush();
+  expect(h.services.deposit).toHaveBeenCalledWith(120, expect.any(Function), expect.any(AbortSignal));
+  expect(h.canPay()).toBe(false);
+  expect(el('remote-video')).toBe(video);
+  prepared(60);
+  await flush();
+  expect(h.canPay()).toBe(true);
+  expect(el('session-topup').textContent).toContain('Received 120 S');
+  expect(el('remote-video')).toBe(video);
 });
 
 it('delays the first charge by the free preview on the session', async () => {

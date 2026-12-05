@@ -1,4 +1,5 @@
 import type { RoomServices } from './use-room.js';
+import { cashuHomeWallet } from '../payments/cashu-home-wallet.js';
 import type { CapturedMedia } from '../lib/media-capture.js';
 import { createCashuReceiver, createCashuSender, createCashuWallet, validateCashuSessionMint } from '../payments/cashu-session-payments.js';
 import { SignalingClient } from '../signaling-client.js';
@@ -10,6 +11,7 @@ import { getSignalingUrl } from '../lib/signaling-url.js';
 export function createRoomServices(initialMedia?: CapturedMedia): RoomServices {
   let pendingMedia = initialMedia;
   return {
+    deposit: cashuHomeWallet.deposit,
     createClient: () => new SignalingClient(getSignalingUrl()),
     createPeer: () => new PeerConnection(),
     createChannel: channel => new DataChannel(channel),

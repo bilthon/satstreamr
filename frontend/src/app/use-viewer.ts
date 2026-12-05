@@ -26,6 +26,8 @@ export function useViewer(room: RoomContext): RoomActions {
   let scheduler: SendingSession | null = null;
   let videoDelivery: ReturnType<typeof observeVideoDelivery> | undefined;
   let signalingConnected = false;
+  let walletReady = false;
+  let preparing: Promise<number> | undefined;
   let totalSats = 0;
   let totalChunks = 0;
   let ended = false;
@@ -95,6 +97,20 @@ export function useViewer(room: RoomContext): RoomActions {
   let offerGeneration = 0;
   let iceServers: RTCIceServer[] | undefined;
   const client = services.createClient();
+
+  async function preparePayments(): Promise<number> {
+    if (preparing) return preparing;
+    walletReady = false;
+    preparing = payments.prepare(rate);
+    try {
+      const chunks = await preparing;
+      if (active()) walletReady = true;
+      return chunks;
+    } finally {
+      preparing = undefined;
+      if (active()) updateBudget(payments.getBalance());
+    }
+  }
 
   function stopCountdown(): void {
     clearInterval(countdownTimer);
@@ -222,7 +238,7 @@ export function useViewer(room: RoomContext): RoomActions {
         unsubscribeBalance = payments.onBalanceChange(updateBudget);
 
         scheduler = payments.createSession(dataChannel, {
-          canPay: () => active() && owner === peer && signalingConnected && raw.readyState === 'open' && delivery.canPay(),
+          canPay: () => active() && walletReady && owner === peer && signalingConnected && raw.readyState === 'open' && delivery.canPay(),
           intervalSecs: interval,
           chunkSats: rate,
           initialDelaySecs,
@@ -410,7 +426,7 @@ export function useViewer(room: RoomContext): RoomActions {
           ui.setStatus('preparing wallet…');
           // Once preparation starts, its own wallet rollback/completion remains
           // independent of this view. Only late status/error display is suppressed.
-          void payments.prepare(rate).then(() => {
+          void preparePayments().then(() => {
             if (active() && !tutorOfferArrived) ui.setStatus('wallet ready — waiting for tutor…');
           }).catch(error => {
             if (active()) ui.showError(`Pre-split failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -448,6 +464,18 @@ export function useViewer(room: RoomContext): RoomActions {
   });
 
   return {
+    async topUp(amount, onInvoice, signal) {
+      const result = await services.deposit(amount, onInvoice, signal);
+      if (result === 'paid' && active()) {
+        // Settlement survives closing the panel. Preparation must finish before new debits.
+        if (preparing) await preparing;
+        try { await preparePayments(); }
+        catch (error) {
+          throw new Error(`Deposit credited, but payments could not be prepared: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      return result;
+    },
     resumeMedia() {},
     leave() {
       if (sessionId !== null) client.send({ type: 'end_session', sessionId });

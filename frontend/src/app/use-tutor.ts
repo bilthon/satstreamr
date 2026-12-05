@@ -443,6 +443,7 @@ export function useTutor(room: RoomContext): RoomActions {
   });
 
   return {
+    async topUp() { return 'cancelled'; },
     resumeMedia() { void startMedia(true); },
     start() {
       state.startDisabled = true;

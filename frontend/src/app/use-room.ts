@@ -6,6 +6,7 @@ import type { ReceiptCallbacks, SessionReceiver, SessionSender, SessionWallet } 
 import type { SessionUI } from '../lib/session-ui.js';
 import { appendSessionRecord } from '../lib/session-history.js';
 import { clearSession } from '../lib/session-storage.js';
+import type { HomeWallet } from '../payments/home-wallet.js';
 import type { VideoDeliveryState } from '../lib/video-delivery.js';
 import type { CapturedMedia } from '../lib/media-capture.js';
 import { useTutor } from './use-tutor.js';
@@ -13,6 +14,7 @@ import { useViewer } from './use-viewer.js';
 
 /** Composition-root dependencies: no SDK objects or bearer proofs enter view state. */
 export interface RoomServices {
+  deposit: HomeWallet['deposit'];
   takeInitialMedia?(): CapturedMedia | undefined;
   createClient(): SignalingClient;
   createPeer(): PeerConnection;
@@ -104,6 +106,7 @@ function createState(search: string) {
 }
 
 export interface RoomActions {
+  topUp: HomeWallet['deposit'];
   resumeMedia(): void;
   start(): void;
   leave(): void;
@@ -296,6 +299,7 @@ export function useRoom(services: RoomServices, search: string) {
     joinPerMinute,
     copyInvite,
     closeSummary,
+    topUp: (...args: Parameters<HomeWallet['deposit']>) => actions?.topUp(...args) ?? Promise.resolve('cancelled' as const),
     resumeMedia: () => actions?.resumeMedia(),
     start: () => actions?.start(),
     leave: () => actions?.leave(),
