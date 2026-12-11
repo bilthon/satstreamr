@@ -13,18 +13,24 @@ export function wireSharedPeerHandlers(
   client: SignalingClient,
   setStatus: (text: string) => void,
   remoteVideoEl: HTMLVideoElement | null,
+  onIceState?: (state: RTCIceConnectionState) => void,
+  isCurrent: () => boolean = () => true,
 ): void {
   peer.onIceCandidate((candidate) => {
+    if (!isCurrent()) return;
     const sid = getSessionId();
     if (sid === null) return;
     client.send({ type: 'ice_candidate', sessionId: sid, candidate });
   });
 
   peer.onIceStateChange = (state) => {
+    if (!isCurrent()) return;
     setStatus(`ICE connection state: ${state}`);
+    onIceState?.(state);
   };
 
   peer.onTrack = (event) => {
+    if (!isCurrent()) return;
     if (remoteVideoEl !== null && event.streams[0] !== undefined) {
       remoteVideoEl.srcObject = event.streams[0];
     }

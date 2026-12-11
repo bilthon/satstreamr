@@ -1,6 +1,7 @@
 import type { CashOut, CashOutQuote } from '../payments/session-payments.js';
 import type { DataChannel } from '../lib/data-channel.js';
 import { saveSession, loadSession, updateSession, clearSession, loadStreamTerms, clearStreamTerms } from '../lib/session-storage.js';
+import { ConnectionRecovery } from '../lib/connection-recovery.js';
 import type { MintGrace } from '../types/session.js';
 import { createInviteUrl } from '../lib/session-invite.js';
 import { wireSharedPeerHandlers } from '../lib/peer-setup.js';
@@ -30,7 +31,16 @@ export function useTutor(room: RoomContext): RoomActions {
   let cashOut: CashOut | undefined;
   let finishGoLive: (() => void) | undefined;
 
-  const active = (): boolean => room.alive() && !ended;
+  const active = (): boolean => room.alive() && !ended && state.connection.kind !== 'failed';
+  const recovery = new ConnectionRecovery(value => { state.connection = value; }, () => {
+    ui.setStatus('connection lost');
+    ui.setDcStatus('closed');
+    stopElapsed();
+    clearFundingWait();
+    room.setMintDeadline(null);
+    stopMedia();
+    client.disconnect();
+  });
   const receiver = services.createReceiver({
     sendMessage(message) {
       if (active()) {
@@ -142,6 +152,8 @@ export function useTutor(room: RoomContext): RoomActions {
 
   function endSession(): void {
     ended = true;
+    recovery.dispose();
+    client.disconnect();
     stopMedia();
     stopElapsed();
     finishGoLive?.();
@@ -232,9 +244,16 @@ export function useTutor(room: RoomContext): RoomActions {
   }
 
   function setupPeer(): void {
-    wireSharedPeerHandlers(peer, () => state.sessionId, client, ui.setStatus, room.remoteVideo());
+    const owner = peer;
+    wireSharedPeerHandlers(peer, () => state.sessionId, client, ui.setStatus, room.remoteVideo(), ice => {
+        if (ice === 'connected' || ice === 'completed') recovery.restored('peer');
+        else if (ice === 'disconnected' || ice === 'failed' || ice === 'closed') {
+          if (recovery.lost('peer')) client.reconnect();
+        }
+      }, () => active() && owner === peer);
     peer.onDataChannel = event => {
-      if (!active()) return;
+      if (!active() || owner !== peer) return;
+      recovery.restored('channel');
       dataChannel = services.createChannel(event.channel);
       ui.setDcStatus('open');
       if (elapsedTimer === undefined) {
@@ -247,8 +266,10 @@ export function useTutor(room: RoomContext): RoomActions {
       if (mintGrace) publishMintGrace(mintGrace.chunkId);
 
       event.channel.onclose = () => {
+        if (!active() || owner !== peer) return;
         ui.setDcStatus('closed');
         stopElapsed();
+        if (recovery.lost('channel')) client.reconnect();
       };
       dataChannel.onMessage(message => {
         if (!active()) return;
@@ -297,22 +318,25 @@ export function useTutor(room: RoomContext): RoomActions {
       return;
     }
     ui.setStatus('viewer joined -- creating offer…');
-    peer.close();
+    recovery.expectPeer();
+    const previous = peer;
     peer = services.createPeer();
+    previous.close();
     setupPeer();
     if (iceServers) peer.useIceServers(iceServers);
     dataChannel = null;
+    const owner = peer;
 
     try {
       // The payment channel must be negotiated before the initial offer.
       peer.createPaymentChannel();
       ui.setDcStatus('connecting…');
-      const offer = await peer.createOffer(localStream);
-      if (!active()) return;
+      const offer = await owner.createOffer(localStream);
+      if (!active() || owner !== peer) return;
       client.send({ type: 'offer', sessionId: state.sessionId, sdp: offer });
       ui.setStatus('offer sent -- waiting for answer…');
     } catch (error) {
-      if (active()) ui.showError(`Failed to create offer: ${error instanceof Error ? error.message : String(error)}`);
+      if (active() && owner === peer) ui.showError(`Failed to create offer: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -429,7 +453,7 @@ export function useTutor(room: RoomContext): RoomActions {
 
   client.onConnect(() => {
     if (!active()) return;
-    ui.hideReconnectOverlay();
+    recovery.restored('signaling');
     const existing = loadSession();
     if (existing !== null) {
       client.setSessionId(existing.sessionId);
@@ -444,12 +468,14 @@ export function useTutor(room: RoomContext): RoomActions {
     }
   });
   client.onDisconnecting(() => {
-    ui.showReconnectOverlay();
+    if (!active()) return;
+    recovery.lost('signaling');
     ui.setStatus('reconnecting…');
   });
   client.onDisconnect(() => ui.setStatus('disconnected'));
   client.onReconnected(() => {
-    ui.hideReconnectOverlay();
+    if (!active()) return;
+    recovery.restored('signaling');
     const saved = loadSession();
     ui.setStatus(saved ? `reconnected -- session ${saved.sessionId}` : 'reconnected');
   });
@@ -474,16 +500,15 @@ export function useTutor(room: RoomContext): RoomActions {
         endSession();
         break;
       case 'error':
-        if (message.code === 'SESSION_NOT_FOUND' || message.code === 'REJOIN_UNAUTHORIZED') {
+        if (message.code === 'SESSION_NOT_FOUND' || message.code === 'REJOIN_UNAUTHORIZED' || message.code === 'PEER_NOT_FOUND') {
           clearSession();
-          signalingReady = true;
-          ui.setStatus('connected -- configure rate and click Start Session');
-          if (startRequested) sendCreateSession();
+          recovery.fail('This session membership has expired or could not be restored. Return to the app to start a new session.', false);
         } else {
           console.error('[tutor] signaling error:', message.code, message.message);
         }
         break;
       case 'session_rejoined': {
+        recovery.expectPeer();
         receiver.reset(message.sessionId);
         state.sessionId = message.sessionId;
         client.setSessionId(message.sessionId);
@@ -512,6 +537,7 @@ export function useTutor(room: RoomContext): RoomActions {
 
   room.onDispose(() => {
     ended = true;
+    recovery.dispose();
     stopElapsed();
     clearInvoiceCountdown();
     clearFundingWait();

@@ -69,7 +69,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
     onDisconnecting: (fn: () => void) => { disconnecting = fn; },
     onDisconnect: (fn: () => void) => { disconnected = fn; },
     onReconnected: (fn: () => void) => { reconnected = fn; },
-    setSessionId: vi.fn(), setPeerId: vi.fn(), setRejoinToken: vi.fn(), getPeerId: vi.fn(), send, disconnect: vi.fn(),
+    setSessionId: vi.fn(), setPeerId: vi.fn(), setRejoinToken: vi.fn(), getPeerId: vi.fn(), send, disconnect: vi.fn(), reconnect: vi.fn(),
   };
   const peers: Array<{
     onIceCandidate: ReturnType<typeof vi.fn>;
@@ -208,6 +208,7 @@ it('gates new payments on video, signaling and the open channel', async () => {
   const h = harness('?session=demo');
   await acceptViewer(h);
   const raw = h.openChannel();
+  h.peer.onIceStateChange?.('connected');
   expect(h.canPay()).toBe(true);
   delivery.live = false;
   expect(h.canPay()).toBe(false);
@@ -384,9 +385,10 @@ it('rejoins saved tutor sessions and handles a stale-session error without inven
   h.message({ type: 'error', code: 'SESSION_NOT_FOUND', message: 'gone' });
   await flush();
   expect(loadSession()).toBeNull();
-  expect(el('status').textContent).toBe('connected -- configure rate and click Start Session');
-  await click('start-session-btn');
-  expect(h.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'create_session' }));
+  expect(el('connection-failed-overlay').textContent).toContain('membership has expired');
+  expect(h.client.disconnect).toHaveBeenCalled();
+  await click('leave-failed-connection-btn');
+  expect(h.services.navigate).toHaveBeenCalledWith('/app');
 });
 
 it('reacquires tutor media and renegotiates after session_rejoined', async () => {
@@ -632,6 +634,62 @@ it('restores viewer counters, updates budget, pauses/reconnects and releases cha
   await vi.advanceTimersByTimeAsync(0);
   expect(vi.getTimerCount()).toBe(0);
   expect(h.client.disconnect).toHaveBeenCalled();
+});
+
+it.each(['tutor', 'viewer'] as const)('ends %s reconnection after 30 seconds and ignores late transport recovery', async role => {
+  vi.useFakeTimers();
+  const h = harness(role === 'viewer' ? '?session=demo' : '');
+  if (role === 'viewer') await acceptViewer(h);
+  else { h.connect(); h.message(created); await flush(); }
+  h.openChannel();
+  h.disconnecting();
+  await vi.advanceTimersByTimeAsync(20_000);
+  h.disconnecting();
+  await vi.advanceTimersByTimeAsync(9_999); await flush();
+  expect(root.querySelector('#connection-failed-overlay')).toBeNull();
+  await vi.advanceTimersByTimeAsync(1); await flush();
+  expect(el('connection-failed-overlay').textContent).toContain('30 seconds');
+  expect(document.activeElement).toBe(el('retry-connection-btn'));
+  expect(el('status').textContent).toBe('connection lost');
+  expect(h.stopTrack).toHaveBeenCalled();
+  expect(h.client.disconnect).toHaveBeenCalled();
+  if (role === 'viewer') expect(h.scheduler.stop).toHaveBeenCalled();
+  h.reconnected(); h.peer.onIceStateChange?.('connected'); h.openChannel(); await flush();
+  expect(el('connection-failed-overlay')).not.toBeNull();
+  expect(loadSession()).not.toBeNull();
+  await click('retry-connection-btn');
+  expect(h.services.navigate).toHaveBeenCalledWith(role === 'tutor' ? '/app/session' : '/app/session?session=demo');
+  await click('leave-failed-connection-btn');
+  expect(h.services.navigate).toHaveBeenLastCalledWith('/app');
+  expect(loadSession()).toBeNull();
+});
+
+it('does not call WebRTC recovery complete just because signaling is back', async () => {
+  vi.useFakeTimers();
+  const h = harness('?session=demo'); await acceptViewer(h); h.openChannel();
+  h.peer.onIceStateChange?.('failed');
+  expect(h.client.reconnect).toHaveBeenCalledOnce();
+  h.reconnected(); await flush();
+  expect(el('reconnect-overlay').style.display).toBe('flex');
+  expect(h.canPay()).toBe(false);
+  h.openChannel();
+  h.peer.onIceStateChange?.('connected'); await flush();
+  expect(el('reconnect-overlay').style.display).toBe('none');
+  expect(h.canPay()).toBe(true);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(root.querySelector('#connection-failed-overlay')).toBeNull();
+});
+
+it('does not turn Leave into a reconnection failure', async () => {
+  vi.useFakeTimers();
+  const h = harness('?session=demo'); await acceptViewer(h); const raw = h.openChannel();
+  await click('exit-session-btn');
+  raw.onclose?.call(raw, new Event('close'));
+  h.disconnecting();
+  await vi.advanceTimersByTimeAsync(35_000); await flush();
+  expect(el('session-summary-overlay').classList.contains('visible')).toBe(true);
+  expect(root.querySelector('#connection-failed-overlay')).toBeNull();
+  expect(h.client.reconnect).not.toHaveBeenCalled();
 });
 
 it('does not mistake temporarily reserved preparation funds for an exhausted wallet', async () => {
@@ -937,7 +995,7 @@ it('answers a renegotiated tutor offer on a fresh peer', async () => {
   expect(h.send.mock.calls.filter(([msg]) => msg.type === 'answer')).toHaveLength(2);
 });
 
-it('ignores a late close from the replaced peer channel', async () => {
+it('ignores late channel, ICE and track events from a replaced peer', async () => {
   const h = harness('?session=demo', 20, { distinctPeers: true });
   h.connect();
   h.message(created);
@@ -956,7 +1014,15 @@ it('ignores a late close from the replaced peer channel', async () => {
   await flush();
   open(h.peers.length - 1);
   h.scheduler.stop.mockClear();
+  h.send.mockClear();
+  const before = el<HTMLVideoElement>('remote-video').srcObject;
   old.onclose?.call(old, new Event('close'));
+  h.peers[0]!.onIceStateChange?.('failed');
+  h.peers[0]!.onIceCandidate.mock.calls[0]?.[0]({ candidate: 'stale' });
+  h.peers[0]!.onTrack?.({ streams: [h.stream] } as unknown as RTCTrackEvent);
+  expect(el<HTMLVideoElement>('remote-video').srcObject).toBe(before);
+  expect(h.send).not.toHaveBeenCalled();
+  expect(h.client.reconnect).not.toHaveBeenCalled();
   expect(h.scheduler.stop).not.toHaveBeenCalled();
   expect(el('dc-status').textContent).toBe('payment channel: open');
 });

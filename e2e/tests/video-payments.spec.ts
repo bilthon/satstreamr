@@ -6,7 +6,6 @@ declare global {
   interface Window {
     paymentTestVideoSender: RTCRtpSender | undefined;
     paymentTestVideoTrack: MediaStreamTrack | undefined;
-    paymentTestViewerConnection: RTCPeerConnection | undefined;
   }
 }
 
@@ -21,13 +20,6 @@ test('viewer stops spending when video frames stop and resumes when frames retur
         window.paymentTestVideoTrack = track;
       }
       return sender;
-    };
-  });
-  await viewer.addInitScript(() => {
-    const setRemote = RTCPeerConnection.prototype.setRemoteDescription;
-    RTCPeerConnection.prototype.setRemoteDescription = function (description) {
-      window.paymentTestViewerConnection = this;
-      return setRemote.call(this, description);
     };
   });
   await fundViewer(viewer, 1000);
@@ -61,15 +53,6 @@ test('viewer stops spending when video frames stop and resumes when frames retur
   await expect.poll(received, { timeout: 20_000 }).toBeGreaterThan(frozenReceived);
   expect(await balance()).toBeLessThan(frozenBalance);
   await proof.page(viewer, 'resumed');
-  await viewer.evaluate(() => {
-    if (!window.paymentTestViewerConnection) throw new Error('No viewer connection');
-    window.paymentTestViewerConnection.close();
-  });
-  await expect(viewer.locator('#dc-status')).toHaveText('payment channel: closed');
-  const offlineBalance = await balance();
-  await viewer.waitForTimeout(12_000);
-  expect(await balance()).toBe(offlineBalance);
-  await proof.page(viewer, 'disconnected');
-  await proof.text('payments.txt', `Action: RTCRtpSender.replaceTrack(null), leaving payment channel open.\nAfter freeze detection: balance=${frozenBalance}, received=${frozenReceived}.\nUnchanged for 12 seconds.\nWebRTC connection closed: balance stayed at ${offlineBalance} for another 12 seconds.\nAfter restoring the original track: balance=${await balance()}, received=${await received()}.\n`);
+  await proof.text('payments.txt', `Action: RTCRtpSender.replaceTrack(null), leaving payment channel open.\nAfter freeze detection: balance=${frozenBalance}, received=${frozenReceived}.\nUnchanged for 12 seconds.\nAfter restoring the original track: balance=${await balance()}, received=${await received()}.\n`);
   await viewer.getByRole('button', { name: 'Leave', exact: true }).click();
 });

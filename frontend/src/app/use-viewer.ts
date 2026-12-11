@@ -1,6 +1,7 @@
 import type { DataChannel } from '../lib/data-channel.js';
 import type { ViewerStatusMessage } from '../types/data-channel.js';
 import type { SendingSession } from '../payments/session-payments.js';
+import { ConnectionRecovery } from '../lib/connection-recovery.js';
 import { MintMismatchError } from '../lib/mint-guard.js';
 import { saveSession, loadSession, updateSession, clearSession } from '../lib/session-storage.js';
 import { observeVideoDelivery } from '../lib/video-delivery.js';
@@ -39,7 +40,17 @@ export function useViewer(room: RoomContext): RoomActions {
   let unsubscribeBalance: (() => void) | undefined;
   let resolveDecision: ((accepted: boolean) => void) | undefined;
   const decision = new Promise<boolean>(resolve => { resolveDecision = resolve; });
-  const active = (): boolean => room.alive() && !ended;
+  const active = (): boolean => room.alive() && !ended && state.connection.kind !== 'failed';
+  const recovery = new ConnectionRecovery(value => { state.connection = value; }, () => {
+    ui.setStatus('connection lost');
+    ui.setDcStatus('closed');
+    clearFundingWait();
+    stopCountdown();
+    room.setMintDeadline(null);
+    releaseChannel();
+    stopMedia();
+    client.disconnect();
+  });
 
   try {
     const raw = sessionStorage.getItem('pending_join');
@@ -211,6 +222,8 @@ export function useViewer(room: RoomContext): RoomActions {
 
   function endSession(): void {
     ended = true;
+    recovery.dispose();
+    client.disconnect();
     clearFundingWait();
     scheduler?.stop();
     stopCountdown();
@@ -252,7 +265,12 @@ export function useViewer(room: RoomContext): RoomActions {
 
   function setupPeer(): void {
     const owner = peer;
-    wireSharedPeerHandlers(peer, () => sessionId, client, ui.setStatus, room.remoteVideo());
+    wireSharedPeerHandlers(peer, () => sessionId, client, ui.setStatus, room.remoteVideo(), ice => {
+        if (ice === 'connected' || ice === 'completed') recovery.restored('peer');
+        else if (ice === 'disconnected' || ice === 'failed' || ice === 'closed') {
+          if (recovery.lost('peer')) client.reconnect();
+        }
+      }, () => active() && owner === peer);
     const delivery = observeVideoDelivery(peer.getPeerConnection(), status => {
       if (active() && owner === peer) {
         state.videoDelivery = status;
@@ -264,6 +282,7 @@ export function useViewer(room: RoomContext): RoomActions {
       const raw = event.channel;
       raw.onopen = () => {
         if (!active() || owner !== peer) return;
+        recovery.restored('channel');
         dataChannel = services.createChannel(raw);
         ui.setDcStatus('open');
         const saved = loadSession();
@@ -303,7 +322,7 @@ export function useViewer(room: RoomContext): RoomActions {
           }),
         }, {
           sessionId,
-          canPay: () => active() && walletReady && owner === peer && signalingConnected && raw.readyState === 'open' && delivery.canPay(),
+          canPay: () => active() && state.connection.kind === 'connected' && walletReady && owner === peer && signalingConnected && raw.readyState === 'open' && delivery.canPay(),
           intervalSecs: interval,
           chunkSats: rate,
           initialDelaySecs,
@@ -346,9 +365,10 @@ export function useViewer(room: RoomContext): RoomActions {
       };
       raw.onclose = () => {
         // A replaced peer's channel can close after the new one opened; leave the new one alone.
-        if (owner !== peer) return;
+        if (!active() || owner !== peer) return;
         ui.setDcStatus('closed');
         releaseChannel();
+        if (recovery.lost('channel')) client.reconnect();
       };
     };
   }
@@ -401,8 +421,10 @@ export function useViewer(room: RoomContext): RoomActions {
 
   function renewPeer(): void {
     videoDelivery?.dispose();
-    peer.close();
+    recovery.expectPeer();
+    const previous = peer;
     peer = services.createPeer();
+    previous.close();
     setupPeer();
     if (iceServers) peer.useIceServers(iceServers);
   }
@@ -411,7 +433,7 @@ export function useViewer(room: RoomContext): RoomActions {
   client.onConnect(() => {
     if (!active()) return;
     signalingConnected = true;
-    ui.hideReconnectOverlay();
+    recovery.restored('signaling');
     if (sessionId === null) {
       ui.showError('No session ID found in URL. Add ?session=<id> to the URL.');
       ui.setStatus('error -- no session ID');
@@ -447,8 +469,9 @@ export function useViewer(room: RoomContext): RoomActions {
     });
   });
   client.onDisconnecting(() => {
+    if (!active()) return;
     signalingConnected = false;
-    ui.showReconnectOverlay();
+    recovery.lost('signaling');
     ui.setStatus('reconnecting…');
   });
   client.onDisconnect(() => {
@@ -456,8 +479,9 @@ export function useViewer(room: RoomContext): RoomActions {
     ui.setStatus('disconnected');
   });
   client.onReconnected(() => {
+    if (!active()) return;
     signalingConnected = true;
-    ui.hideReconnectOverlay();
+    recovery.restored('signaling');
     const saved = loadSession();
     ui.setStatus(saved ? `reconnected -- session ${saved.sessionId}` : 'reconnected');
     if (saved) state.sessionDisplay = `Session: ${saved.sessionId}`;
@@ -508,6 +532,7 @@ export function useViewer(room: RoomContext): RoomActions {
         });
         break;
       case 'offer':
+        recovery.expectPeer();
         // A later offer means the tutor rebuilt its connection (for example after a page
         // reload). The old peer already carries our tracks, so answer on a fresh one.
         // Swap synchronously so the tutor's trickled candidates reach the new peer.
@@ -519,6 +544,11 @@ export function useViewer(room: RoomContext): RoomActions {
         void peer.addIceCandidate(message.candidate as RTCIceCandidateInit);
         break;
       case 'error':
+        if (message.code === 'SESSION_NOT_FOUND' || message.code === 'REJOIN_UNAUTHORIZED' || message.code === 'PEER_NOT_FOUND') {
+          clearSession();
+          recovery.fail('This session membership has expired or could not be restored. Return to the app to join again.', false);
+          break;
+        }
         ui.showError(`Signaling error: ${message.code}${message.message !== undefined ? ' -- ' + message.message : ''}`);
         break;
       case 'session_ended':
@@ -529,6 +559,7 @@ export function useViewer(room: RoomContext): RoomActions {
 
   room.onDispose(() => {
     ended = true;
+    recovery.dispose();
     decide(false);
     for (const finish of mediaWaits) finish();
     stopCountdown();

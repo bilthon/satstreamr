@@ -1,4 +1,4 @@
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, useTemplateRef } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, useTemplateRef, watch } from 'vue';
 import type { SignalingClient } from '../signaling-client.js';
 import type { PeerConnection } from '../lib/peer-connection.js';
 import type { DataChannel } from '../lib/data-channel.js';
@@ -8,6 +8,7 @@ import { appendSessionRecord } from '../lib/session-history.js';
 import { clearSession } from '../lib/session-storage.js';
 import type { HomeWallet } from '../payments/home-wallet.js';
 import type { VideoDeliveryState } from '../lib/video-delivery.js';
+import type { ConnectionState } from '../lib/connection-recovery.js';
 import type { CapturedMedia } from '../lib/media-capture.js';
 import { useTutor } from './use-tutor.js';
 import { useViewer } from './use-viewer.js';
@@ -40,7 +41,7 @@ function createState(search: string) {
     status: 'connecting...',
     error: '',
     dcStatus: '—',
-    reconnecting: false,
+    connection: ref<ConnectionState>({ kind: 'connected' }),
     mediaSource: 'camera' as 'camera' | 'screen',
     mediaRecovery: ref<MediaRecovery>({ kind: 'idle' }),
     videoDelivery: ref<VideoDeliveryState>('waiting'),
@@ -149,6 +150,8 @@ export function useRoom(services: RoomServices, search: string) {
   const localVideo = useTemplateRef<HTMLVideoElement>('localVideo');
   const remoteVideo = useTemplateRef<HTMLVideoElement>('remoteVideo');
   const joinAccept = useTemplateRef<HTMLButtonElement>('joinAccept');
+  const retryButton = useTemplateRef<HTMLButtonElement>('retryConnectionButton');
+  const leaveFailedButton = useTemplateRef<HTMLButtonElement>('leaveFailedConnectionButton');
   let alive = true;
   let sessionStart: number | null = null;
   const cleanups: (() => void)[] = [];
@@ -168,12 +171,6 @@ export function useRoom(services: RoomServices, search: string) {
     },
     setDcStatus(text) {
       if (alive) state.dcStatus = text;
-    },
-    showReconnectOverlay() {
-      if (alive) state.reconnecting = true;
-    },
-    hideReconnectOverlay() {
-      if (alive) state.reconnecting = false;
     },
   };
 
@@ -293,6 +290,16 @@ export function useRoom(services: RoomServices, search: string) {
     }
   }
 
+  watch(() => state.connection.kind, async kind => {
+    if (kind !== 'failed') return;
+    state.exitVisible = false;
+    state.rateVisible = false;
+    await nextTick();
+    if (alive && state.connection.kind === 'failed') {
+      (state.connection.retryable ? retryButton.value : leaveFailedButton.value)?.focus();
+    }
+  });
+
   function closeSummary(): void {
     clearSession();
     services.navigate('/app');
@@ -319,6 +326,15 @@ export function useRoom(services: RoomServices, search: string) {
     joinPerMinute,
     copyInvite,
     closeSummary,
+    retryConnection() {
+      if (state.connection.kind !== 'failed' || !state.connection.retryable) return;
+      services.navigate(state.role === 'tutor' ? '/app/session' : `/app/session?session=${encodeURIComponent(state.sessionId ?? '')}`);
+    },
+    leaveFailedConnection() {
+      if (state.connection.kind !== 'failed') return;
+      clearSession();
+      services.navigate('/app');
+    },
     topUp: (...args: Parameters<HomeWallet['deposit']>) => actions?.topUp(...args) ?? Promise.resolve('cancelled' as const),
     resumeMedia: () => actions?.resumeMedia(),
     start: () => actions?.start(),

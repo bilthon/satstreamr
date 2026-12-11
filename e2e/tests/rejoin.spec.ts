@@ -152,9 +152,9 @@ test('bad saved tutor token is refused and clears the saved session', async ({ t
         tokenLength: corrupted.tokenLength }),
     ]));
     await expect.poll(() => savedSession(tutor)).toBeNull();
-    await expect(tutor.locator('#status')).toHaveText('connected -- configure rate and click Start Session');
-    await expect(tutor.locator('#rate-config')).toBeVisible();
-    await expect(tutor.getByRole('button', { name: 'Start session', exact: true })).toBeEnabled();
+    await expect(tutor.locator('#connection-failed-overlay')).toBeVisible();
+    await expect(tutor.locator('#connection-failed-overlay')).toContainText('membership has expired');
+    await expect(tutor.getByRole('button', { name: 'Back to app', exact: true })).toBeVisible();
     expect(frames.slice(boundary).some(frame => frame.type === 'session_rejoined')).toBe(false);
   } finally {
     await proof.text('bad-token-frames.json', json(frames));

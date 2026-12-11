@@ -17,6 +17,8 @@ const {
   joinPerMinute,
   copyInvite,
   closeSummary,
+  retryConnection,
+  leaveFailedConnection,
   start,
   leave,
   acceptJoin,
@@ -114,17 +116,27 @@ const tipSoundChoice = computed({
           </div>
         </div>
 
-        <div v-if="r.statsVisible && r.videoDelivery !== 'live' && r.fundingRemaining === null && !r.summaryVisible && !r.reconnecting && !r.paused" id="video-delivery-overlay" class="stage-overlay" role="status">
+        <div v-if="r.statsVisible && r.videoDelivery !== 'live' && r.fundingRemaining === null && !r.summaryVisible && r.connection.kind === 'connected' && !r.paused" id="video-delivery-overlay" class="stage-overlay" role="status">
           <div class="stage-card">
             <strong style="font-size: 20px">{{ r.videoDelivery === 'disconnected' ? 'Connection interrupted' : r.videoDelivery === 'waiting' ? 'Waiting for video' : 'Video interrupted' }}</strong>
             <p class="muted">New payments are paused. They'll resume automatically when video returns.</p>
           </div>
         </div>
 
-        <div id="reconnect-overlay" class="stage-overlay" :style="{ display: r.reconnecting ? 'flex' : 'none' }" role="status">
+        <div id="reconnect-overlay" class="stage-overlay" :style="{ display: r.connection.kind === 'recovering' && !r.summaryVisible ? 'flex' : 'none' }" role="status">
           <div class="stage-card">
             <strong style="font-size: 20px">Reconnecting</strong>
-            <p class="muted">The connection dropped. Satstreamr is rejoining the same session.</p>
+            <p class="muted">The connection dropped. Trying to restore video and payments for up to 30 seconds. No new payments are being sent.</p>
+          </div>
+        </div>
+
+        <div v-if="r.connection.kind === 'failed' && !r.summaryVisible" id="connection-failed-overlay" class="stage-overlay" role="alert">
+          <div class="stage-card">
+            <h2 style="font-size: 20px">Connection lost</h2>
+            <p class="muted">{{ r.connection.reason }}</p>
+            <p class="small muted">No new payments are being sent. Any pending payment remains saved.</p>
+            <button v-if="r.connection.retryable" id="retry-connection-btn" ref="retryConnectionButton" class="btn btn-primary" type="button" @click="retryConnection">Retry connection</button>
+            <button id="leave-failed-connection-btn" ref="leaveFailedConnectionButton" class="btn btn-ghost" type="button" @click="leaveFailedConnection">Back to app</button>
           </div>
         </div>
 
