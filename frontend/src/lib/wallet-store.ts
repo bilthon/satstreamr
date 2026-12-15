@@ -67,15 +67,14 @@ export function addProofs(proofs: Proof[]): void {
 }
 
 /**
- * Selects and removes proofs totaling >= the requested amount.
+ * Selects proofs totaling >= the requested amount.
  *
  * Strategy: sort proofs ascending by amount and greedily select until the
- * running sum meets or exceeds `amount`. Returns the selected proofs and
- * removes them from the store.
+ * running sum meets or exceeds `amount`. Does not mutate the store.
  *
  * Throws if the wallet does not hold enough proofs to cover `amount`.
  */
-export function spendProofs(amount: number): Proof[] {
+export function selectProofs(amount: number): Proof[] {
   const all = getProofs();
 
   // Sort ascending so we use smaller denominations first.
@@ -96,7 +95,12 @@ export function spendProofs(amount: number): Proof[] {
     );
   }
 
-  // Remove selected proofs from the store.
+  return selected;
+}
+
+export function spendProofs(amount: number): Proof[] {
+  const selected = selectProofs(amount);
+  const all = getProofs();
   const selectedSecrets = new Set(selected.map((p) => p.secret));
   const remaining = all.filter((p) => !selectedSecrets.has(p.secret));
   setProofs(remaining);

@@ -17,6 +17,7 @@ const {
   state: h,
   retryPreparation,
   retryDeposits,
+  checkWithdrawal,
   terms,
   affordability,
   visibleHistory,
@@ -78,6 +79,12 @@ watchEffect(() => {
   </header>
 
   <main class="container stack gap-28" style="padding-block: clamp(24px, 5vw, 40px) 80px">
+    <section v-if="h.wallet.pendingWithdrawal" id="pending-withdrawal" class="card orange stack gap-10">
+      <h2>Pending Lightning withdrawal</h2>
+      <p>{{ h.wallet.pendingWithdrawal.amount }} sats requested. {{ h.wallet.pendingWithdrawal.reserved }} sats reserved until the mint confirms payment and change. Do not pay again.</p>
+      <button type="button" class="btn btn-primary" :disabled="h.checkingWithdrawal || h.withdrawBusy" @click="checkWithdrawal">Check withdrawal</button>
+    </section>
+    <p v-if="h.withdrawalNotice" id="withdrawal-notice" role="status">{{ h.withdrawalNotice }}</p>
     <section v-if="h.wallet.pendingDeposits" id="pending-deposits" class="card orange stack gap-10">
       <h2>Pending Lightning deposits</h2>
       <p>{{ h.wallet.pendingDeposits.count }} pending · {{ formatSats(h.wallet.pendingDeposits.amount) }} sats not yet credited.</p>
@@ -222,7 +229,7 @@ watchEffect(() => {
             role="alert"
             :hidden="!h.withdrawStatus || h.withdrawStatus.variant === 'success'"
           >{{ h.withdrawStatus?.message }}</p>
-          <button type="button" class="btn btn-primary btn-sm" id="withdraw-pay-btn" :disabled="h.withdrawBusy" @click="payInvoice">{{ h.withdrawBusy ? 'Paying…' : 'Pay invoice' }}</button>
+          <button type="button" class="btn btn-primary btn-sm" id="withdraw-pay-btn" :disabled="h.withdrawBusy || !!h.wallet.pendingWithdrawal" @click="payInvoice">{{ h.withdrawBusy ? 'Paying…' : 'Pay invoice' }}</button>
         </div>
         <div class="stack gap-10" id="wd-done" :hidden="h.withdrawStatus?.variant !== 'success'">
           <p class="ok-text row center gap-8" style="font-size: 15px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg><span>{{ h.withdrawStatus?.message }}</span></p>

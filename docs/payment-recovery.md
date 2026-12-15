@@ -1,6 +1,6 @@
-# Streaming payment recovery
+# Payment recovery
 
-Streaming payments retain the same token until settlement is confirmed. A missing reply does not authorize another debit or a refund. Streaming payments, wallet preparation, and Lightning deposits have separate recovery paths. Withdrawals still need equivalent protection.
+Streaming payments retain the same token until settlement is confirmed. A missing reply does not authorize another debit or a refund. Streaming payments, wallet preparation, Lightning deposits, and Lightning withdrawals have separate recovery paths.
 
 ## State ownership
 
@@ -46,6 +46,22 @@ For a paid quote, the wallet saves the exact output secrets and blinding factors
 The wallet adds the proofs and removes the pending quote in one journal write. Concurrent checks within one page share an attempt. This does not coordinate multiple tabs. A local polling timeout does not prove invoice expiry. Unpaid quotes remain recorded, including old invoices. Do not clear browser storage or downgrade while a deposit is pending. Deposits created before this change have no recovery record.
 
 `e2e/tests/deposit-recovery.spec.ts` checks invoice suppression when storage fails, reload after payment, blocked issuance, a dropped issuance response, failed local credit, and a second reload after recovery. The tests disable traces and capture only wallet status after leaving the invoice screen.
+
+## Lightning withdrawals
+
+If a withdrawal is pending, **do not pay again**. Open `/app` in the original browser profile and origin. The app checks the original quote on load. Select **Check withdrawal** to repeat the check. Neither action submits a payment. The pending card shows the invoice amount and the total reserved, which can be larger because the mint spends whole proofs.
+
+The wallet and session cash-out use the same flow. Before `POST /v1/melt/bolt11`, one journal write removes the selected proofs from the spendable balance and saves them with the original quote, mint, expiry, fees, and NUT-08 blank outputs. A failed reservation prevents submission. Only one withdrawal can be pending.
+
+| Original mint response | Wallet action |
+| --- | --- |
+| `PAID` | Unblind the change signatures using the saved outputs. If change is missing, try `/v1/restore`. Check the amount against the input fee and fee reserve. Credit change and clear the reservation in one write. |
+| `UNPAID` | Keep the funds reserved while the quote is live. Release them only if the reported expiry matches the saved expiry, that time has passed, and every input is `UNSPENT`. |
+| `PENDING`, conflicting or incomplete evidence, unavailable mint, or failed local write | Keep the reservation. Do not replace the payment or refund the inputs. |
+
+An unavailable quote, missing expiry, or unrecoverable change can leave the withdrawal pending indefinitely. Expiry checks rely on the browser clock and the mint honoring quote expiry. Do not clear browser storage or downgrade to remove a pending withdrawal.
+
+`e2e/tests/withdraw.spec.ts` checks reservation failure, blocked submission, lost replies, missing change, and failed local credit. It counts quotes and payment requests, reloads twice, and checks settlement independently with the receiving Lightning node. `frontend/src/payments/session-wallet.test.ts` also checks delayed responses, conflicting results, and the conditions for returning unspent proofs.
 
 ## Video grace period
 

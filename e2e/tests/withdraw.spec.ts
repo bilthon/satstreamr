@@ -3,6 +3,8 @@ import { evidence } from '../support/evidence';
 import { fundViewer } from '../support/session';
 import { run } from '../support/stack';
 
+test.use({ trace: 'off' });
+
 const customer = ['exec', 'satstreamr-verify-lnd-customer', 'lncli', '--network=regtest'];
 
 // Keep withdrawal-specific node operations local to this flow.
@@ -12,6 +14,77 @@ async function createInvoice() {
   expect(invoice.payment_request).toMatch(/^lnbcrt[0-9a-z]+$/);
   expect(invoice.r_hash).toMatch(/^[0-9a-f]{64}$/);
   return { ...invoice, output };
+}
+
+for (const fault of ['reservation failure', 'before submission', 'lost response', 'missing change', 'local credit failure'] as const) {
+  test(`withdrawal recovery: ${fault}`, async ({ viewer }) => {
+    await fundViewer(viewer, 1000);
+    const invoice = await createInvoice();
+    let quotes = 0;
+    let submissions = 0;
+    let block = fault === 'lost response';
+    await viewer.route('**/v1/melt/quote/bolt11', route => {
+      quotes++;
+      return route.continue();
+    });
+    let restores = 0;
+    await viewer.route('**/v1/restore', route => {
+      restores++;
+      return route.continue();
+    });
+    await viewer.route('**/v1/melt/quote/bolt11/*', async route => {
+      if (block) return route.abort('failed');
+      if (fault !== 'missing change') return route.continue();
+      const response = await route.fetch();
+      const json = await response.json();
+      delete json.change;
+      await route.fulfill({ response, json });
+    });
+    await viewer.route('**/v1/melt/bolt11', async route => {
+      submissions++;
+      if (fault === 'before submission') return route.abort('failed');
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      if (fault === 'lost response' || fault === 'missing change') return route.abort('failed');
+      await route.fulfill({ response });
+    });
+    if (fault === 'reservation failure' || fault === 'local credit failure') await viewer.evaluate(reserve => {
+      const write = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === 'satstreamr_wallet_proofs' && Boolean(JSON.parse(value).withdrawal) === reserve) {
+          Storage.prototype.setItem = write;
+          throw new DOMException('Storage full', 'QuotaExceededError');
+        }
+        write.call(this, key, value);
+      };
+    }, fault === 'reservation failure');
+    await viewer.locator('#wallet-btn').click();
+    await viewer.getByRole('button', { name: 'Withdraw', exact: true }).click();
+    await viewer.getByLabel('Paste a Lightning invoice').fill(invoice.payment_request);
+    await viewer.locator('#withdraw-pay-btn').click();
+    const reserved = fault !== 'reservation failure';
+    const paid = reserved && fault !== 'before submission';
+    await expect(viewer.locator('#wd-err')).toContainText(reserved ? 'Do not pay again' : 'Could not prepare');
+    const balance = viewer.locator('#bar-balance');
+    const before = await balance.innerText();
+    await viewer.reload();
+    if (block || fault === 'before submission') {
+      await expect(viewer.locator('#withdrawal-notice')).toContainText('Still pending');
+      await expect(balance).toHaveText(before);
+      await expect(viewer.locator('#withdraw-pay-btn')).toBeDisabled();
+      block = false;
+      await viewer.getByRole('button', { name: 'Check withdrawal' }).click();
+    }
+    if (paid) await expect(viewer.locator('#withdrawal-notice')).toContainText('Payment sent');
+    await viewer.reload();
+    await expect(balance).toHaveText(paid ? '899 S' : before);
+    await expect(viewer.locator('#pending-withdrawal')).toHaveCount(reserved && !paid ? 1 : 0);
+    const lookup = await run('docker', [...customer, 'lookupinvoice', invoice.r_hash]);
+    expect(JSON.parse(lookup).state).toBe(paid ? 'SETTLED' : 'OPEN');
+    if (fault === 'missing change') expect(restores).toBe(1);
+    expect(quotes).toBe(1);
+    expect(submissions).toBe(reserved ? 1 : 0);
+  });
 }
 
 test('viewer withdraws 100 sats to a settled regtest Lightning invoice', async ({ viewer }) => {

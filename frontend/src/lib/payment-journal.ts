@@ -26,7 +26,20 @@ export interface PendingDeposit {
   amount: number;
   plan: ClaimPlan | null;
 }
+export interface WithdrawalQuote {
+  mint: string;
+  quote: string;
+  amount: number;
+  fee_reserve: number;
+  inputFee: number;
+  expiry: number;
+}
+export interface PendingWithdrawal extends WithdrawalQuote {
+  inputs: Proof[];
+  plan: ClaimPlan;
+}
 export interface WalletJournal {
+  withdrawal?: PendingWithdrawal;
   deposits?: PendingDeposit[];
   preparation?: PendingPreparation;
   version: 1;
@@ -45,13 +58,19 @@ function proof(value: unknown): value is Proof {
     && (value.witness === undefined || typeof value.witness === 'string')
     && (value.dleq === undefined || (object(value.dleq) && typeof value.dleq.e === 'string' && typeof value.dleq.s === 'string' && (value.dleq.r === undefined || typeof value.dleq.r === 'string')));
 }
-function plan(value: unknown): value is ClaimPlan {
+function plan(value: unknown, blank = false): value is ClaimPlan {
   return object(value) && object(value.keys) && typeof value.keys.id === 'string' && typeof value.keys.unit === 'string'
     && strings(value.keys.keys) && Array.isArray(value.outputs) && value.outputs.length > 0 && value.outputs.every(output =>
-      object(output) && object(output.message) && natural(output.message.amount) && output.message.amount > 0
+      object(output) && object(output.message) && natural(output.message.amount) && (blank ? output.message.amount === 0 : output.message.amount > 0)
       && typeof output.message.id === 'string' && typeof output.message.B_ === 'string'
       && typeof output.factor === 'string' && /^\d+$/.test(output.factor)
       && Array.isArray(output.secret) && output.secret.length > 0 && output.secret.every(byte => natural(byte) && byte < 256));
+}
+function withdrawal(value: unknown): value is PendingWithdrawal {
+  return object(value) && typeof value.mint === 'string' && typeof value.quote === 'string' && !!value.quote
+    && natural(value.amount) && value.amount > 0 && natural(value.fee_reserve) && natural(value.inputFee)
+    && natural(value.expiry) && Array.isArray(value.inputs) && value.inputs.length > 0 && value.inputs.every(proof)
+    && plan(value.plan, true);
 }
 function deposit(value: unknown): value is PendingDeposit {
   return object(value) && typeof value.mint === 'string' && typeof value.quote === 'string' && value.quote.length > 0
@@ -90,9 +109,11 @@ export function readWalletJournal(): WalletJournal {
   if (Array.isArray(value) && value.every(proof)) return { version: 1, proofs: value, receipts: {}, outgoing: {} };
   if (object(value) && value.version === 1 && Array.isArray(value.proofs) && value.proofs.every(proof)
     && receipts(value.receipts) && outgoingPayments(value.outgoing)
+    && (value.withdrawal === undefined || withdrawal(value.withdrawal))
     && (value.deposits === undefined || (Array.isArray(value.deposits) && value.deposits.every(deposit)))
     && (value.preparation === undefined || preparation(value.preparation))) {
     return { version: 1, proofs: value.proofs, receipts: value.receipts, outgoing: value.outgoing,
+      ...(value.withdrawal ? { withdrawal: value.withdrawal } : {}),
       ...(value.deposits ? { deposits: value.deposits } : {}),
       ...(value.preparation ? { preparation: value.preparation } : {}) };
   }
