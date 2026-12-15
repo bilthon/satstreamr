@@ -47,6 +47,7 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true }));
   wallet = {
     recoverPreparation: vi.fn(),
+    recoverDeposits: vi.fn(),
     snapshot,
     subscribe: vi.fn(listener => { notify = listener; return unsubscribe; }),
     estimateWithdrawal: vi.fn().mockResolvedValue({ maxAmount: 29, balance: 32, inputFee: 1, lightningBuffer: 2 }),

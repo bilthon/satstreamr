@@ -1,6 +1,6 @@
 # Streaming payment recovery
 
-Streaming payments retain the same token until settlement is confirmed. A missing reply does not authorize another debit or a refund. The streaming payment and the wallet preparation swap have separate recovery paths. Lightning deposits and withdrawals still need equivalent protection.
+Streaming payments retain the same token until settlement is confirmed. A missing reply does not authorize another debit or a refund. Streaming payments, wallet preparation, and Lightning deposits have separate recovery paths. Withdrawals still need equivalent protection.
 
 ## State ownership
 
@@ -34,6 +34,18 @@ Return to `/app` and select **Recover preparation** to reconcile a pending swap.
 The wallet credits all outputs and removes the reservation in one write. It then rebuilds the payment groups. The group list is a cache, not a second source of spendable funds. Recovery requires the original browser storage and mint. Do not downgrade the frontend while a preparation is pending. Earlier versions do not preserve this journal field.
 
 `e2e/tests/wallet-preparation.spec.ts` exercises a blocked submission, a lost successful response, and failed local credit. Each test reloads the wallet and checks the final balance and number of completed swaps. The lost-response test also blocks restoration before allowing a successful retry.
+
+## Lightning deposits
+
+The wallet saves the mint URL, quote ID, and amount before displaying an invoice. If that write fails, the app does not show a payable invoice. The same deposit path handles the home wallet, join top-ups, and in-session top-ups.
+
+Return to `/app` in the same browser profile and origin after an interruption. The wallet checks saved deposits on page load. Select **Check deposits** to check again. The pending total includes unpaid invoices and is not spendable. If you already paid, do not pay again.
+
+For a paid quote, the wallet saves the exact output secrets and blinding factors before requesting issuance. If a plan exists, it first asks the original mint to restore those outputs. Only a paid, unissued quote allows another submission, with the same outputs. An `ISSUED` response alone is not a credit. Incomplete signatures or unavailable mint state leave the record pending.
+
+The wallet adds the proofs and removes the pending quote in one journal write. Concurrent checks within one page share an attempt. This does not coordinate multiple tabs. A local polling timeout does not prove invoice expiry. Unpaid quotes remain recorded, including old invoices. Do not clear browser storage or downgrade while a deposit is pending. Deposits created before this change have no recovery record.
+
+`e2e/tests/deposit-recovery.spec.ts` checks invoice suppression when storage fails, reload after payment, blocked issuance, a dropped issuance response, failed local credit, and a second reload after recovery. The tests disable traces and capture only wallet status after leaving the invoice screen.
 
 ## Video grace period
 

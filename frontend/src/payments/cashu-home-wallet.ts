@@ -1,18 +1,21 @@
 import { getBalance, getProofs, onBalanceChange, spendProofs, addProofs } from '../lib/wallet-store.js';
 import { readWalletJournal } from '../lib/payment-journal.js';
 import { estimateMaxWithdrawable, getMeltQuote, meltTokens, recoverPreparation } from '../lib/cashu-wallet.js';
-import { requestMintQuote, checkMintQuote, mintProofsFromQuote } from '../lib/deposit.js';
+import { getMintUrl } from '../lib/config.js';
+import { requestMintQuote, checkMintQuote, mintProofsFromQuote, recoverDeposits, DEPOSIT_PENDING } from '../lib/deposit.js';
 import type { HomeWallet, HomeWalletSnapshot, WalletStatus } from './home-wallet.js';
 
 const message = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 function snapshot(): HomeWalletSnapshot {
   const proofs = getProofs();
-  const pending = readWalletJournal().preparation;
+  const { preparation: pending, deposits = [] } = readWalletJournal();
+  const current = deposits.filter(item => item.mint === getMintUrl());
   const groups = new Map<number, number>();
   for (const proof of proofs) groups.set(proof.amount, (groups.get(proof.amount) ?? 0) + 1);
   return {
     balance: getBalance(),
+    ...(current.length ? { pendingDeposits: { count: current.length, amount: current.reduce((sum, item) => sum + item.amount, 0) } } : {}),
     ...(pending ? { reservedPreparationSats: pending.inputs.reduce((sum, input) => sum + input.amount, 0) } : {}),
     cashu: {
       proofCount: proofs.length,
@@ -23,9 +26,7 @@ function snapshot(): HomeWalletSnapshot {
   };
 }
 
-/** Wallet-owned polling survives view cancellation, with the same cadence,
- * timeout and transient-error policy as deposit.pollForPayment.
- */
+/** Polling survives view cancellation. A local timeout does not prove invoice expiry. */
 function waitForPayment(quote: string): Promise<'paid' | 'expired'> {
   return new Promise(resolve => {
     let settled = false;
@@ -53,20 +54,19 @@ function waitForPayment(quote: string): Promise<'paid' | 'expired'> {
 export const cashuHomeWallet: HomeWallet = {
   snapshot,
   recoverPreparation,
+  recoverDeposits,
   subscribe: listener => onBalanceChange(() => listener(snapshot())),
   estimateWithdrawal: estimateMaxWithdrawable,
   async deposit(amount, onInvoice, signal) {
     if (signal.aborted) return 'cancelled';
     let quote;
     try { quote = await requestMintQuote(amount); }
-    catch (error) { throw new Error(`Failed to generate invoice: ${message(error)}`); }
+    catch { throw new Error('Could not create and save the deposit invoice.'); }
     // Once requested, the quote belongs to the wallet, not the view's lifetime.
     if (!signal.aborted) onInvoice(quote.invoice);
     const result = await waitForPayment(quote.quote);
-    if (result !== 'paid') return result;
-    // Do not abort monetary settlement once submitted. The UI ignores late results.
-    try { await mintProofsFromQuote(quote.quote, amount); }
-    catch (error) { throw new Error(`Deposit confirmed but minting failed: ${message(error)}`); }
+    if (result !== 'paid') throw new Error(DEPOSIT_PENDING);
+    await mintProofsFromQuote(quote.quote, amount);
     return 'paid';
   },
   async withdraw(invoice, onProgress) {

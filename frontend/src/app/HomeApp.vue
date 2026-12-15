@@ -16,6 +16,7 @@ const props = defineProps<{
 const {
   state: h,
   retryPreparation,
+  retryDeposits,
   terms,
   affordability,
   visibleHistory,
@@ -77,6 +78,12 @@ watchEffect(() => {
   </header>
 
   <main class="container stack gap-28" style="padding-block: clamp(24px, 5vw, 40px) 80px">
+    <section v-if="h.wallet.pendingDeposits" id="pending-deposits" class="card orange stack gap-10">
+      <h2>Pending Lightning deposits</h2>
+      <p>{{ h.wallet.pendingDeposits.count }} pending · {{ formatSats(h.wallet.pendingDeposits.amount) }} sats not yet credited.</p>
+      <p role="status">{{ h.depositRecovery === 'checking' ? 'Checking with the mint…' : 'Unpaid invoices and deposits awaiting confirmation appear here. If you already paid, do not pay again.' }}</p>
+      <button type="button" class="btn btn-primary" :disabled="h.depositRecovery === 'checking'" @click="retryDeposits">Check deposits</button>
+    </section>
     <section v-if="h.wallet.reservedPreparationSats" id="pending-preparation" class="card orange stack gap-10">
       <h2>Wallet preparation pending</h2>
       <p>{{ formatSats(h.wallet.reservedPreparationSats) }} sats are reserved and excluded from your balance until the mint confirms the swap.</p>
