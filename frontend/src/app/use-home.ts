@@ -23,6 +23,7 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
 
   const state = reactive({
     wallet: wallet.snapshot(),
+    preparationRecovery: 'idle' as 'idle' | 'checking' | 'pending',
     mintUrl,
     detailsOpen: false,
 
@@ -641,8 +642,20 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
     }
   });
 
+  async function retryPreparation(): Promise<void> {
+    if (state.preparationRecovery === 'checking') return;
+    state.preparationRecovery = 'checking';
+    try {
+      await wallet.recoverPreparation();
+      if (alive) state.preparationRecovery = 'idle';
+    } catch {
+      if (alive) state.preparationRecovery = 'pending';
+    }
+  }
+
   return {
     state,
+    retryPreparation,
     terms,
     affordability,
     visibleHistory,

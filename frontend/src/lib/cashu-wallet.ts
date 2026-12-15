@@ -19,7 +19,10 @@
 import { CashuMint, CashuWallet } from '@cashu/cashu-ts';
 import type { Proof, MintKeys } from '../types/cashu.js';
 import { getMintUrl } from './config.js';
-import { addProofs, clearChunkPlan, getChunkPlan, getProofs, removeProofs, setChunkPlan } from './wallet-store.js';
+import { clearChunkPlan, getChunkPlan, getProofs, setChunkPlan } from './wallet-store.js';
+import { readWalletJournal } from './payment-journal.js';
+import { reservePreparation, settlePreparation } from './wallet-preparation.js';
+import { mintRequest } from './mint-outputs.js';
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -85,26 +88,11 @@ function decomposeAmount(amount: number, denominations: number[]): number[] {
   return parts;
 }
 
-/**
- * Walks `send` in order. A full slice that sums to the rate is one payment.
- * A short tail is change, not a failed payment.
- */
-function sliceGroups(send: Proof[], parts: number[], chunkSats: number): { ready: Proof[][]; change: Proof[] } {
-  const ready: Proof[][] = [];
-  const change: Proof[] = [];
-  for (let index = 0; index < send.length; index += parts.length) {
-    const slice = send.slice(index, index + parts.length);
-    if (slice.length < parts.length) {
-      change.push(...slice);
-      break;
-    }
-    const total = proofSum(slice);
-    if (total !== chunkSats) {
-      throw new Error(`Payment group summed to ${total} sats, expected ${chunkSats}`);
-    }
-    ready.push(slice);
-  }
-  return { ready, change };
+export async function recoverPreparation(): Promise<void> {
+  const pending = readWalletJournal().preparation;
+  if (!pending) return;
+  const { wallet } = await mintRequest(buildWallet());
+  await settlePreparation(wallet, pending, true);
 }
 
 function pickBatch(
@@ -142,7 +130,8 @@ export async function preSplitProofs(
   chunkSats: number,
   totalBudget: number
 ): Promise<number> {
-  const { wallet, mintKeys } = await buildWallet();
+  await recoverPreparation();
+  const { wallet, mintKeys } = await mintRequest(buildWallet());
   const available = getProofs();
   const stored = getChunkPlan();
   let groups = stored.amount === chunkSats ? stored.groups : [];
@@ -188,35 +177,13 @@ export async function preSplitProofs(
 
     const spent = new Set(batch.inputs.map((proof) => proof.secret));
     loose = loose.filter((proof) => !spent.has(proof.secret));
-    const inputs = removeProofs(batch.inputs.map((proof) => proof.secret));
     const sendAmounts = Array.from({ length: batch.chunks }, () => parts).flat();
-
-    let result: { send: Proof[]; keep: Proof[] };
-    try {
-      result = await wallet.swap(batch.chunks * chunkSats, inputs, {
-        outputAmounts: { sendAmounts },
-      });
-    } catch (err) {
-      addProofs(inputs);
-      throw err;
-    }
-
-    let ready: Proof[][];
-    let change: Proof[];
-    try {
-      ({ ready, change } = sliceGroups(result.send, parts, chunkSats));
-    } catch (err) {
-      addProofs([...result.send, ...result.keep]);
-      throw err;
-    }
-
-    const kept = [...change, ...result.keep];
-    if (ready.length > 0) addProofs(ready.flat());
-    if (kept.length > 0) addProofs(kept);
-    groups = [...groups, ...ready];
-    setChunkPlan(chunkSats, groups);
+    const change = proofSum(batch.inputs) - wallet.getFeesForProofs(batch.inputs) - batch.chunks * chunkSats;
+    const amounts = [...sendAmounts, ...decomposeAmount(change, denominations)];
+    const pending = reservePreparation(batch.inputs, amounts, mintKeys, chunkSats, parts.length, batch.chunks);
+    const kept = await settlePreparation(wallet, pending, false);
+    groups = getChunkPlan().groups;
     loose = [...loose, ...kept];
-    if (ready.length === 0) break;
   }
 
   if (groups.length === 0) {

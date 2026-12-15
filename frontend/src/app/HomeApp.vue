@@ -15,6 +15,7 @@ const props = defineProps<{
 
 const {
   state: h,
+  retryPreparation,
   terms,
   affordability,
   visibleHistory,
@@ -76,6 +77,12 @@ watchEffect(() => {
   </header>
 
   <main class="container stack gap-28" style="padding-block: clamp(24px, 5vw, 40px) 80px">
+    <section v-if="h.wallet.reservedPreparationSats" id="pending-preparation" class="card orange stack gap-10">
+      <h2>Wallet preparation pending</h2>
+      <p>{{ formatSats(h.wallet.reservedPreparationSats) }} sats are reserved and excluded from your balance until the mint confirms the swap.</p>
+      <p role="status" v-if="h.preparationRecovery === 'pending'">Still waiting for confirmation. Your recovery data is saved. Try again later.</p>
+      <button type="button" class="btn btn-primary" :disabled="h.preparationRecovery === 'checking'" @click="retryPreparation">{{ h.preparationRecovery === 'checking' ? 'Checking…' : 'Recover preparation' }}</button>
+    </section>
     <div class="row gap-20">
       <section class="card action-card">
         <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f7931a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 7l-7 5 7 5V7z" /><rect x="1" y="5" width="15" height="14" rx="2" /></svg>

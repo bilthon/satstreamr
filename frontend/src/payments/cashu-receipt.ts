@@ -4,15 +4,7 @@ import { getMintUrl } from '../lib/config.js';
 import { readWalletJournal, writeWalletJournal, type ClaimPlan } from '../lib/payment-journal.js';
 import { updateWallet } from '../lib/wallet-store.js';
 import { assertSameMint } from '../lib/mint-guard.js';
-
-async function mintRequest<T>(operation: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([operation, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('Mint request timed out; settlement remains pending')), 10_000);
-    })]);
-  } finally { clearTimeout(timer); }
-}
+import { mintRequest, restoreOutputs, saveOutputs, swapOutputs } from '../lib/mint-outputs.js';
 
 export async function settleReceipt(key: string, token: string): Promise<{ amount: number; newlyCredited: boolean }> {
   let receipt = readWalletJournal().receipts[key];
@@ -32,21 +24,7 @@ export async function settleReceipt(key: string, token: string): Promise<{ amoun
 
   const mint = new CashuMint(getMintUrl());
   let plan: ClaimPlan | null = receipt.plan;
-  let proofs: Proof[] | null = null;
-  if (plan) {
-    const outputs = plan.outputs.map(output => new OutputData(output.message, BigInt(output.factor), new Uint8Array(output.secret)));
-    const restored = await mintRequest(mint.restore({ outputs: outputs.map(output => output.blindedMessage) }));
-    if (restored.outputs.length > 0) {
-      if (restored.outputs.length !== outputs.length || restored.signatures.length !== outputs.length) throw new Error('Incomplete mint restoration');
-      const keys = plan.keys;
-      proofs = outputs.map(output => {
-        const index = restored.outputs.findIndex(item => item.B_ === output.blindedMessage.B_);
-        const signature = restored.signatures[index];
-        if (!signature || signature.id !== output.blindedMessage.id || signature.amount !== output.blindedMessage.amount) throw new Error('Invalid restored signature');
-        return output.toProof(signature, keys);
-      });
-    }
-  }
+  let proofs = plan ? await restoreOutputs(mint, plan) : null;
   if (!proofs) {
     const { wallet, mintKeys } = await mintRequest(buildWallet());
     const states = await mintRequest(wallet.checkProofsStates(inputs));
@@ -54,28 +32,12 @@ export async function settleReceipt(key: string, token: string): Promise<{ amoun
     if (!plan) {
       const amount = inputs.reduce((sum, proof) => sum + proof.amount, 0) - wallet.getFeesForProofs(inputs);
       if (amount <= 0) throw new Error('Payment cannot cover mint fee');
-      plan = {
-        keys: mintKeys,
-        outputs: OutputData.createRandomData(amount, mintKeys).map(output => ({
-          message: output.blindedMessage, factor: output.blindingFactor.toString(), secret: Array.from(output.secret),
-        })),
-      };
+      plan = saveOutputs(mintKeys, OutputData.createRandomData(amount, mintKeys));
       const journal = readWalletJournal();
       journal.receipts[key] = { kind: 'pending', token, plan };
       writeWalletJournal(journal);
     }
-    const outputs = plan.outputs.map(output => new OutputData(output.message, BigInt(output.factor), new Uint8Array(output.secret)));
-    const result = await mintRequest(mint.swap({
-      inputs: inputs.map(({ amount, id, C, secret }) => ({ amount, id, C, secret })),
-      outputs: outputs.map(output => output.blindedMessage),
-    }));
-    if (result.signatures.length !== outputs.length) throw new Error('Incomplete mint response');
-    const keys = plan.keys;
-    proofs = outputs.map((output, index) => {
-      const signature = result.signatures[index];
-      if (!signature || signature.id !== output.blindedMessage.id || signature.amount !== output.blindedMessage.amount) throw new Error('Invalid mint signature');
-      return output.toProof(signature, keys);
-    });
+    proofs = await swapOutputs(mint, plan, inputs);
   }
   const amount = proofs.reduce((sum, proof) => sum + proof.amount, 0);
   const received = proofs;

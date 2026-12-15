@@ -13,6 +13,7 @@ export function createCashuSender(): SessionSender {
   const mintUrl = getMintUrl();
   return {
     getBalance,
+    hasPendingPreparation: () => readWalletJournal().preparation !== undefined,
     hasPendingPayment: sessionId => readWalletJournal().outgoing[paymentKey(mintUrl, sessionId)]?.pending != null,
     onBalanceChange,
     prepare: amount => preSplitProofs(amount, getBalance()),

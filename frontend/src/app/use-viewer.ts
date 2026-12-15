@@ -526,6 +526,7 @@ export function useViewer(room: RoomContext): RoomActions {
           }).catch(error => {
             if (!active()) return;
             if (sessionId !== null && payments.hasPendingPayment(sessionId)) ui.showError('Payment settlement pending. Retrying when connected.');
+            else if (payments.hasPendingPreparation()) ui.showError('Wallet preparation pending. Leave and return to the app to recover reserved funds.');
             else if (payments.getBalance() < rate) waitForFunds();
             else ui.showError(`Pre-split failed: ${error instanceof Error ? error.message : String(error)}`);
           });

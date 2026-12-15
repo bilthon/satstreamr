@@ -1,5 +1,6 @@
 import { getBalance, getProofs, onBalanceChange, spendProofs, addProofs } from '../lib/wallet-store.js';
-import { estimateMaxWithdrawable, getMeltQuote, meltTokens } from '../lib/cashu-wallet.js';
+import { readWalletJournal } from '../lib/payment-journal.js';
+import { estimateMaxWithdrawable, getMeltQuote, meltTokens, recoverPreparation } from '../lib/cashu-wallet.js';
 import { requestMintQuote, checkMintQuote, mintProofsFromQuote } from '../lib/deposit.js';
 import type { HomeWallet, HomeWalletSnapshot, WalletStatus } from './home-wallet.js';
 
@@ -7,10 +8,12 @@ const message = (error: unknown): string => error instanceof Error ? error.messa
 
 function snapshot(): HomeWalletSnapshot {
   const proofs = getProofs();
+  const pending = readWalletJournal().preparation;
   const groups = new Map<number, number>();
   for (const proof of proofs) groups.set(proof.amount, (groups.get(proof.amount) ?? 0) + 1);
   return {
     balance: getBalance(),
+    ...(pending ? { reservedPreparationSats: pending.inputs.reduce((sum, input) => sum + input.amount, 0) } : {}),
     cashu: {
       proofCount: proofs.length,
       denominations: [...groups].sort(([a], [b]) => a - b).map(([amount, count]) => ({
@@ -49,6 +52,7 @@ function waitForPayment(quote: string): Promise<'paid' | 'expired'> {
 
 export const cashuHomeWallet: HomeWallet = {
   snapshot,
+  recoverPreparation,
   subscribe: listener => onBalanceChange(() => listener(snapshot())),
   estimateWithdrawal: estimateMaxWithdrawable,
   async deposit(amount, onInvoice, signal) {

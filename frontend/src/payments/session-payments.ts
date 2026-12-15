@@ -25,6 +25,7 @@ export interface SendingSessionOptions {
 export interface SessionSender {
   getBalance(): number;
   hasPendingPayment(sessionId: string): boolean;
+  hasPendingPreparation(): boolean;
   onBalanceChange(listener: (balance: number) => void): () => void;
   /** Invoke only after rate consent; returns available payment chunks. */
   prepare(amountSats: number): Promise<number>;

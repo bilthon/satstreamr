@@ -114,6 +114,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
     sender: {
       getBalance: () => balance,
       hasPendingPayment: () => false,
+      hasPendingPreparation: () => false,
       onBalanceChange: vi.fn(fn => { balanceChanged = fn; return unsubscribe; }),
       prepare: vi.fn<(amount: number) => Promise<number>>().mockResolvedValue(10),
       createSession: vi.fn((transport, options) => { transport.onMessage(() => {}); sessionOptions = options; return scheduler; }),

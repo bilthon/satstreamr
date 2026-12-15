@@ -1,6 +1,6 @@
 # Streaming payment recovery
 
-Streaming payments retain the same token until settlement is confirmed. A missing reply does not authorize another debit or a refund. This recovery applies to the streaming payment itself, not to initial wallet preparation, Lightning deposits, or withdrawals.
+Streaming payments retain the same token until settlement is confirmed. A missing reply does not authorize another debit or a refund. The streaming payment and the wallet preparation swap have separate recovery paths. Lightning deposits and withdrawals still need equivalent protection.
 
 ## State ownership
 
@@ -24,6 +24,16 @@ The receiver shares concurrent attempts for the same chunk and token. A credited
 `cashu-receipt.ts` gives each mint operation ten seconds to respond. A timeout does not imply server cancellation. The saved outputs remain authoritative even if the original request completes later.
 
 On retry, the receiver asks `/v1/restore` for those exact outputs. Complete matching signatures recover the proofs. If no signatures are available, every input must be unspent before another swap uses the same outputs. Partial restoration, pending inputs, spent inputs without recoverable outputs, and storage failures leave the payment unresolved. None of these cases refunds the viewer or creates a replacement payment.
+
+## Wallet preparation
+
+Before the first `/v1/swap` request, the wallet reserves the selected inputs and saves the exact blinded outputs for the payment groups and change in the same journal write. If that write fails, the wallet does not submit a swap. A network failure or an unsuccessful local credit leaves the inputs reserved, not spendable.
+
+Return to `/app` and select **Recover preparation** to reconcile a pending swap. Starting preparation also checks for an unfinished swap first. The wallet asks the original mint to restore the saved outputs. If the mint returns no signatures and every input is unspent, it can submit the identical swap. Partial results, unknown input states, and an unavailable mint keep the reservation pending.
+
+The wallet credits all outputs and removes the reservation in one write. It then rebuilds the payment groups. The group list is a cache, not a second source of spendable funds. Recovery requires the original browser storage and mint. Do not downgrade the frontend while a preparation is pending. Earlier versions do not preserve this journal field.
+
+`e2e/tests/wallet-preparation.spec.ts` exercises a blocked submission, a lost successful response, and failed local credit. Each test reloads the wallet and checks the final balance and number of completed swaps. The lost-response test also blocks restoration before allowing a successful retry.
 
 ## Video grace period
 
