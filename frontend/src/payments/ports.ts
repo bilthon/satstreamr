@@ -13,6 +13,8 @@ export interface PaymentTransport {
 /** Synchronous operations needed by the current interval payment loop. */
 export interface PaymentSource {
   getBalance(): number;
+  getPendingPayment?(): string | null;
+  confirmPayment?(chunkId: number): void;
   /**
    * Reserve/spend funds before returning the opaque wire token, or throw.
    * Called once per new chunk, never on retry. A failed transmission does not

@@ -17,7 +17,7 @@ Tip sound plays a short clip for the tutor when a Cashu payment is credited. The
 Preconditions:
 
 - The start-streaming and join-stream journeys have a live tutor session on this run's signaling server.
-- The viewer has a funded wallet, from the deposit journey on `https://consumer.localhost:5174/`. The tutor page is `https://producer.localhost:5174/room.html`.
+- The viewer has a funded wallet, from the deposit journey on `https://consumer.localhost:5174/app`. The streamer's session page is `https://producer.localhost:5174/app/session`.
 - `#sats-received` has a known starting number.
 
 - **Choose a clip.** On the tutor page, choose `Coin` in `Tip sound`. The menu shows `Coin` and the button reads `Mute tip sound`.

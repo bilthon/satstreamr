@@ -1,6 +1,7 @@
 import { createApp, type App } from 'vue';
 import HomeApp from '../app/HomeApp.vue';
 import { cashuHomeWallet } from '../payments/cashu-home-wallet.js';
+import { getMintUrl } from '../lib/config.js';
 
 let app: App | undefined;
 function mount(): void {
@@ -8,6 +9,7 @@ function mount(): void {
     wallet: cashuHomeWallet,
     navigate: (url: string) => { window.location.href = url; },
     search: window.location.search,
+    mintUrl: getMintUrl(),
   });
   app.mount(document.body);
 }

@@ -4,19 +4,25 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import HomeApp from './HomeApp.vue';
 import QRCode from 'qrcode';
 import type { HomeWallet, HomeWalletSnapshot, WalletStatus } from '../payments/home-wallet.js';
-import packageJson from '../../package.json';
 
 vi.mock('qrcode', () => ({ default: { toCanvas: vi.fn().mockResolvedValue(undefined) } }));
+
+const MINT = 'https://mint.example.com';
 let app: App | undefined;
 let root: HTMLDivElement;
 let wallet: HomeWallet;
 let navigate: ReturnType<typeof vi.fn>;
 let unsubscribe: ReturnType<typeof vi.fn>;
 let notify: (snapshot: HomeWalletSnapshot) => void;
-const snapshot: HomeWalletSnapshot = { balance: 32, cashu: {
-  denominations: [{ amount: 16, count: 2, subtotal: 32 }], proofCount: 2,
-} };
+let balance = 2350;
+
+const snapshot = (): HomeWalletSnapshot => ({
+  balance,
+  cashu: { denominations: [{ amount: 16, count: 2, subtotal: 32 }], proofCount: 2 },
+});
+
 const control = <T extends HTMLElement = HTMLElement>(id: string): T => root.querySelector<T>(`#${id}`)!;
+const visible = (id: string): boolean => !control(id).hidden;
 const flush = async (): Promise<void> => { for (let i = 0; i < 8; i++) await nextTick(); };
 async function click(id: string): Promise<void> { control(id).click(); await flush(); }
 async function input(id: string, value: string): Promise<void> {
@@ -24,17 +30,23 @@ async function input(id: string, value: string): Promise<void> {
   control(id).dispatchEvent(new Event('input', { bubbles: true }));
   await flush();
 }
+function encodeInvite(invite: object): string { return encodeURIComponent(btoa(JSON.stringify(invite))); }
 function mount(search = ''): void {
-  app = createApp(HomeApp, { wallet, navigate, search });
+  app = createApp(HomeApp, { wallet, navigate, search, mintUrl: MINT });
   app.mount(root);
 }
+
 beforeEach(() => {
+  // jsdom has no dialog methods. Native focus and Escape behavior are covered in Playwright.
+  HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  HTMLDialogElement.prototype.close = function () { this.open = false; };
   localStorage.clear(); sessionStorage.clear();
+  balance = 2350;
   root = document.createElement('div'); document.body.append(root);
   navigate = vi.fn(); unsubscribe = vi.fn();
   vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: true }));
   wallet = {
-    snapshot: () => snapshot,
+    snapshot,
     subscribe: vi.fn(listener => { notify = listener; return unsubscribe; }),
     estimateWithdrawal: vi.fn().mockResolvedValue({ maxAmount: 29, balance: 32, inputFee: 1, lightningBuffer: 2 }),
     deposit: vi.fn().mockResolvedValue('paid'),
@@ -45,55 +57,149 @@ afterEach(() => {
   app?.unmount(); app = undefined; root.remove(); vi.useRealTimers(); vi.unstubAllGlobals();
 });
 
-it('renders balance, Cashu denominations and history safely and unsubscribes', async () => {
-  localStorage.setItem('satstreamr_session_history', JSON.stringify([{
-    sessionId: 'test', role: 'tutor', startedAt: '2026-01-01', durationSeconds: 65, totalSats: 4, totalChunks: 1,
-  }]));
+it('renders balance everywhere, lists denominations and unsubscribes on unmount', async () => {
   mount();
-  expect(control('balance-display').textContent).toContain('32');
-  await click('token-details-toggle');
-  expect(control('token-details-panel').classList.contains('is-open')).toBe(true);
-  expect(control('token-details-summary').textContent).toContain('(2 proofs)');
-  expect(control('session-history-list').textContent).toContain('Earned');
-  expect(control('session-history-list').textContent).toContain('01:05');
+  expect(control('bar-balance').textContent).toContain('2,350');
+  await click('wallet-btn');
+  expect(control('w-balance').textContent).toContain('2,350');
+  expect(visible('w-empty')).toBe(false);
+  await click('tok-toggle');
+  expect(visible('tok-list')).toBe(true);
+  expect(control('tok-list').textContent).toContain('16');
+  expect(control('tok-list').textContent).toContain('× 2');
+
   notify({ balance: 0, cashu: { denominations: [], proofCount: 0 } });
   await flush();
-  expect(control('balance-display').textContent).toContain('0');
-  expect(control('token-details-table').textContent).toContain('No tokens in wallet');
+  expect(control('bar-balance').textContent).toContain('0');
+  expect(visible('w-empty')).toBe(true);
+  expect(control('tok-list').textContent).toContain('No tokens');
+
   app!.unmount(); app = undefined;
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
 
-it('validates joins, clears errors on input and preserves encoded navigation', async () => {
-  mount(); await click('join-btn');
-  expect(control('join-error').textContent).toBe('Please enter a session ID.');
-  expect(navigate).not.toHaveBeenCalled();
-  sessionStorage.setItem('streaming_session', 'old');
-  await input('session-id-input', ' room/a &b ');
-  control('session-id-input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-  expect(navigate).toHaveBeenCalledWith('/room.html?session=room%2Fa%20%26b');
-  expect(sessionStorage.getItem('streaming_session')).toBeNull();
+it('shows real session history with pagination and an empty state', async () => {
+  const records = Array.from({ length: 12 }, (_, i) => ({
+    sessionId: `s${i}`, role: i % 3 === 1 ? 'viewer' : 'tutor',
+    startedAt: '2026-01-01T09:00:00Z', durationSeconds: 65 + i * 60, totalSats: 600, totalChunks: 1,
+  }));
+  localStorage.setItem('satstreamr_session_history', JSON.stringify(records));
+  mount();
+  expect(control('hist-count').textContent).toContain('Showing 5 of 12');
+  expect(root.querySelectorAll('.history-row').length).toBe(5);
+  expect(control('hist-list').textContent).toContain('Earned');
+  expect(control('hist-list').textContent).toContain('Spent');
+  await click('hist-more');
+  expect(root.querySelectorAll('.history-row').length).toBe(10);
+  await click('hist-more');
+  expect(root.querySelectorAll('.history-row').length).toBe(12);
+  expect(visible('hist-more')).toBe(false);
+});
+
+it('shows the empty history state with no records', () => {
+  mount();
+  expect(visible('hist-empty')).toBe(true);
+  expect(root.querySelectorAll('.history-row').length).toBe(0);
+});
+
+it('go live navigates to the setup page without a balance', async () => {
+  mount();
   await click('start-streaming-btn');
-  expect(navigate).toHaveBeenLastCalledWith('/room.html');
+  expect(navigate).toHaveBeenCalledWith('/app/live');
 });
 
-it('renders untrusted invite text without HTML and saves pending_join', async () => {
-  const invite = { sessionId: 'abc', rateSatsPerInterval: 2, intervalSeconds: 60, mintUrl: '<img src=x onerror=alert(1)>' };
-  mount(`?join=${encodeURIComponent(btoa(JSON.stringify(invite)))}`);
-  expect(control('invite-json').textContent).toContain(invite.mintUrl);
-  expect(control('invite-json').querySelector('img')).toBeNull();
-  await click('invite-join-btn');
-  expect(JSON.parse(sessionStorage.getItem('pending_join')!)).toEqual(invite);
-  expect(navigate).toHaveBeenCalledWith('/room.html?session=abc');
-});
-
-it('rejects malformed invites and focuses manual join', async () => {
-  HTMLElement.prototype.scrollIntoView = vi.fn();
-  mount('?join=invalid'); await click('invite-join-btn');
-  expect(control('invite-decode-error').textContent).toContain('Failed to decode');
-  expect(control('join-error').textContent).toContain('Please enter the session ID manually');
-  expect(document.activeElement).toBe(control('session-id-input'));
+it('routes a bare session ID straight to the session page and rejects junk', async () => {
+  mount();
+  await click('join-btn');
+  expect(control('join-error').textContent).toContain('enter an invite link or session ID');
   expect(navigate).not.toHaveBeenCalled();
+
+  await input('session-id-input', 'abc123xyz');
+  await click('join-btn');
+  expect(navigate).toHaveBeenCalledWith('/app/session?session=abc123xyz');
+
+  navigate.mockClear();
+  await input('session-id-input', '??');
+  await click('join-btn');
+  expect(control('join-error').textContent).toContain("doesn't look like");
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it('opens the terms directly from an invite link and shows the configured mint', async () => {
+  const invite = { sessionId: 'abc', rateSatsPerInterval: 5, intervalSeconds: 5, mintUrl: '<img src=x onerror=alert(1)>', freeSeconds: 30 };
+  mount(`?join=${encodeInvite(invite)}`); await flush();
+  expect(visible('confirm')).toBe(true);
+  expect(control('confirm-title').textContent).toContain('what this stream costs');
+  // The mint shown is always the app's configured mint, never the invite's.
+  expect(control('cstep-confirm').textContent).toContain(MINT);
+  expect(control('cstep-confirm').textContent).toContain('60'); // sats/min at 5 per 5 s
+  expect(control('confirm').querySelector('img')).toBeNull();
+});
+
+it('shows an error for a malformed invite link', async () => {
+  mount('?join=not-base64!!'); await flush();
+  expect(visible('confirm')).toBe(false);
+  expect(control('join-error').textContent).toContain("doesn't look like");
+});
+
+it('accepting the terms stores consent in pending_join and opens the session', async () => {
+  const invite = { sessionId: 'room42', rateSatsPerInterval: 5, intervalSeconds: 5, mintUrl: MINT, freeSeconds: 30 };
+  mount(`?join=${encodeInvite(invite)}`); await flush();
+  expect(visible('c-join')).toBe(true);
+  expect(visible('c-deposit')).toBe(false);
+  await click('c-join');
+  expect(JSON.parse(sessionStorage.getItem('pending_join')!)).toEqual({ ...invite, consented: true });
+  expect(navigate).toHaveBeenCalledWith('/app/session?session=room42');
+});
+
+// rate=5 / interval=5 -> 60 sats/min; one payment = 5 sats; 5 minutes = 300 sats.
+const invite = { sessionId: 'r', rateSatsPerInterval: 5, intervalSeconds: 5, mintUrl: MINT, freeSeconds: 0 };
+
+it('offers Deposit to join and hides Join when the balance cannot pay once', async () => {
+  balance = 3; // below the 5-sat rate
+  mount(`?join=${encodeInvite(invite)}`); await flush();
+  expect(visible('c-deposit')).toBe(true);
+  expect(visible('c-join')).toBe(false);
+  expect(visible('c-cant')).toBe(true);
+});
+
+it('keeps Join available once the balance covers at least five minutes', async () => {
+  balance = 300; // exactly five minutes at 60/min
+  mount(`?join=${encodeInvite(invite)}`); await flush();
+  expect(visible('c-join')).toBe(true);
+  expect(visible('c-deposit')).toBe(false);
+  expect(visible('c-low')).toBe(false);
+  expect(visible('c-topup')).toBe(false);
+});
+
+it('warns and offers Top up first when the balance covers less than five minutes', async () => {
+  balance = 120; // two minutes, can still pay
+  mount(`?join=${encodeInvite(invite)}`); await flush();
+  expect(visible('c-join')).toBe(true);
+  expect(visible('c-low')).toBe(true);
+  expect(visible('c-topup')).toBe(true);
+});
+
+it('tops up through HomeWallet.deposit and returns to the terms', async () => {
+  vi.useFakeTimers();
+  balance = 120;
+  let finish!: (result: 'paid') => void;
+  vi.mocked(wallet.deposit).mockImplementation((_amount, onInvoice) => {
+    onInvoice('lnbc-top'); return new Promise(resolve => { finish = resolve; });
+  });
+  mount(`?join=${encodeInvite(invite)}`); await flush();
+  await click('c-topup');
+  expect(visible('cstep-deposit')).toBe(true);
+  // The 30-minute preset is selected by default at 60 sats/min => 1,800 sats.
+  await click('q-go');
+  expect(wallet.deposit).toHaveBeenCalledWith(1800, expect.any(Function), expect.any(AbortSignal));
+  expect(visible('cstep-invoice')).toBe(true);
+  expect(control('q-amt').textContent).toContain('1,800');
+  balance = 1920;
+  finish('paid'); await flush();
+  // Back on the terms step, Join is now visible.
+  expect(visible('cstep-confirm')).toBe(true);
+  expect(visible('c-join')).toBe(true);
 });
 
 it('validates deposit input, displays invoice, celebrates payment and resets', async () => {
@@ -102,75 +208,64 @@ it('validates deposit input, displays invoice, celebrates payment and resets', a
   vi.mocked(wallet.deposit).mockImplementation((_amount, onInvoice) => {
     onInvoice('lnbc-test'); return new Promise(resolve => { finish = resolve; });
   });
-  mount(); await click('deposit-btn'); await click('deposit-generate-btn');
-  expect(control('deposit-status').textContent).toBe('Please enter a valid amount.');
+  mount();
+  await click('wallet-btn'); await click('wallet-deposit-btn');
+  await click('deposit-generate-btn');
+  expect(control('dep-err').textContent).toContain('valid amount');
   expect(wallet.deposit).not.toHaveBeenCalled();
+
   await input('deposit-amount-input', '16'); await click('deposit-generate-btn');
-  expect(control('deposit-invoice-text').textContent).toBe('lnbc-test');
-  expect(QRCode.toCanvas).toHaveBeenCalledWith(control('deposit-qr-canvas'), 'lightning:lnbc-test', { width: 220 });
-  expect(control('deposit-status').textContent).toContain('Waiting for payment');
-  finish('paid'); await flush();
-  expect(control('deposit-status').textContent).toBe('Deposited 16 S!');
-  expect(control('deposit-success-area').classList.contains('is-visible')).toBe(true);
+  const canvas = root.querySelector<HTMLCanvasElement>('#dep-invoice canvas')!;
+  expect(QRCode.toCanvas).toHaveBeenCalledWith(canvas, 'lightning:lnbc-test', { width: 200 });
+  expect(visible('dep-invoice')).toBe(true);
+
+  balance = 16; finish('paid'); await flush();
+  expect(visible('dep-paid')).toBe(true);
   await vi.advanceTimersByTimeAsync(8_000); await flush();
-  expect(control('deposit-status').textContent).toBe('');
+  expect(visible('dep-form')).toBe(true);
 });
 
-it('focuses the deposit amount on open/reset and the withdrawal invoice on open', async () => {
+it('focuses the deposit amount on open and reset', async () => {
+  vi.mocked(wallet.deposit).mockImplementation((_amount, onInvoice) => {
+    onInvoice('lnbc-test'); return new Promise(() => {});
+  });
   mount();
-  await click('deposit-btn');
+  await click('wallet-btn'); await click('wallet-deposit-btn');
   expect(document.activeElement).toBe(control('deposit-amount-input'));
-
-  control('deposit-reset-btn').focus();
+  await input('deposit-amount-input', '16'); await click('deposit-generate-btn');
   await click('deposit-reset-btn');
   expect(document.activeElement).toBe(control('deposit-amount-input'));
-
-  await click('deposit-close-btn');
-  await click('withdraw-btn');
-  expect(document.activeElement).toBe(control('withdraw-invoice-input'));
 });
 
-it('measures the deposit panel, draws confetti on its canvas and cancels animation on close', async () => {
+it('draws confetti on the deposit canvas and cancels animation on close', async () => {
   vi.stubGlobal('matchMedia', vi.fn().mockReturnValue({ matches: false }));
   const requestFrame = vi.fn<(callback: FrameRequestCallback) => number>().mockReturnValue(17);
   const cancelFrame = vi.fn();
   vi.stubGlobal('requestAnimationFrame', requestFrame);
   vi.stubGlobal('cancelAnimationFrame', cancelFrame);
-
   const context = {
-    clearRect: vi.fn(),
-    save: vi.fn(),
-    translate: vi.fn(),
-    rotate: vi.fn(),
-    fillRect: vi.fn(),
-    restore: vi.fn(),
-    globalAlpha: 1,
-    fillStyle: '',
+    clearRect: vi.fn(), save: vi.fn(), translate: vi.fn(), rotate: vi.fn(),
+    fillRect: vi.fn(), restore: vi.fn(), globalAlpha: 1, fillStyle: '',
   };
   const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
     .mockReturnValue(context as unknown as CanvasRenderingContext2D);
-
   try {
     mount();
-    Object.defineProperties(control('deposit-panel'), {
-      offsetWidth: { value: 400 },
-      offsetHeight: { value: 500 },
+    await click('wallet-btn'); await click('wallet-deposit-btn');
+    Object.defineProperties(control('dep'), {
+      offsetWidth: { value: 400, configurable: true },
+      offsetHeight: { value: 500, configurable: true },
     });
-    await click('deposit-btn');
-    await input('deposit-amount-input', '16');
-    await click('deposit-generate-btn');
+    await input('deposit-amount-input', '16'); await click('deposit-generate-btn');
 
     const canvas = root.querySelector<HTMLCanvasElement>('.deposit-confetti-canvas')!;
     expect(canvas).not.toBeNull();
     expect(canvas.width).toBe(400);
     expect(canvas.height).toBe(500);
-    expect(getContext.mock.contexts).toContain(canvas);
-
     requestFrame.mock.calls[0]![0](performance.now());
-    expect(context.clearRect).toHaveBeenCalledWith(0, 0, 400, 500);
     expect(context.fillRect).toHaveBeenCalledTimes(40);
 
-    await click('deposit-close-btn');
+    await click('wallet-close-btn');
     expect(cancelFrame).toHaveBeenCalledWith(17);
     expect(root.querySelector('.deposit-confetti-canvas')).toBeNull();
   } finally {
@@ -178,119 +273,101 @@ it('measures the deposit panel, draws confetti on its canvas and cancels animati
   }
 });
 
-it('shows escaped deposit failures and allows retry', async () => {
-  vi.mocked(wallet.deposit).mockRejectedValue(new Error('Failed to generate invoice: <img src=x>'));
-  mount(); await click('deposit-btn'); await input('deposit-amount-input', '16'); await click('deposit-generate-btn');
-  expect(control('deposit-status').textContent).toContain('<img src=x>');
-  expect(control('deposit-status').querySelector('img')).toBeNull();
+it('shows escaped deposit failures and re-enables controls', async () => {
+  vi.mocked(wallet.deposit).mockRejectedValue(new Error('Failed: <img src=x>'));
+  mount();
+  await click('wallet-btn'); await click('wallet-deposit-btn');
+  await input('deposit-amount-input', '16'); await click('deposit-generate-btn');
+  expect(control('dep-err').textContent).toContain('<img src=x>');
+  expect(control('dep-err').querySelector('img')).toBeNull();
   expect(control<HTMLButtonElement>('deposit-generate-btn').disabled).toBe(false);
 });
 
-it.each(['close', 'reset', 'escape', 'unmount'])('detaches deposit view on %s and ignores late invoice/completion', async action => {
+it('displays invoice expiry and re-enables the deposit control', async () => {
+  vi.mocked(wallet.deposit).mockResolvedValue('expired');
+  mount();
+  await click('wallet-btn'); await click('wallet-deposit-btn');
+  await input('deposit-amount-input', '16'); await click('deposit-generate-btn');
+  expect(control('dep-err').textContent).toContain('expired');
+  expect(control<HTMLButtonElement>('deposit-generate-btn').disabled).toBe(false);
+});
+
+it.each(['close', 'toggle', 'switch', 'unmount'])('detaches the deposit view on %s and ignores a late invoice', async action => {
   let signal!: AbortSignal;
   let lateInvoice!: (invoice: string) => void;
   let finish!: (result: 'paid') => void;
   vi.mocked(wallet.deposit).mockImplementation((_amount, invoice, s) => {
-    lateInvoice = invoice;
-    signal = s; return new Promise(resolve => { finish = resolve; });
+    lateInvoice = invoice; signal = s!; return new Promise(resolve => { finish = resolve; });
   });
-  mount(); await click('deposit-btn'); await input('deposit-amount-input', '16'); await click('deposit-generate-btn');
+  mount();
+  await click('wallet-btn'); await click('wallet-deposit-btn');
+  await input('deposit-amount-input', '16'); await click('deposit-generate-btn');
+
   if (action === 'unmount') { app!.unmount(); app = undefined; }
-  else if (action === 'escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-  else await click(`deposit-${action}-btn`);
+  else if (action === 'close') await click('wallet-close-btn');
+  else if (action === 'toggle') await click('wallet-deposit-btn');
+  else await click('wallet-withdraw-btn');
+
   expect(signal.aborted).toBe(true);
-  lateInvoice('lnbc-late');
-  finish('paid'); await flush();
+  lateInvoice('lnbc-late'); finish('paid'); await flush();
   if (action !== 'unmount') {
-    expect(control('deposit-success-area').classList.contains('is-visible')).toBe(false);
-    expect(control('deposit-invoice-text').textContent).toBe('');
-    expect(control('deposit-status').textContent).toBe('');
+    expect(visible('dep-paid')).toBe(false);
+    expect(visible('dep-invoice')).toBe(false);
   }
 });
 
-it.each(['success', 'error'] as const)('withdraws through the application contract and renders %s', async variant => {
-  const result: WalletStatus = { variant, message: variant === 'success' ? 'Payment sent!' : 'Payment failed: offline — proofs returned to wallet.' };
+it.each(['success', 'error'] as const)('withdraws through the wallet contract and renders %s', async variant => {
+  const result: WalletStatus = { variant, message: variant === 'success' ? 'Payment sent!' : 'Payment failed: offline.' };
   vi.mocked(wallet.withdraw).mockResolvedValue(result);
-  mount(); await click('withdraw-btn');
-  expect(control('withdraw-max-estimate').textContent).toContain('~29');
+  mount();
+  await click('wallet-btn'); await click('wallet-withdraw-btn');
+  expect(control('wd').textContent).toContain('29');
+
   await click('withdraw-pay-btn');
-  expect(control('withdraw-status').textContent).toBe('Please paste a Lightning invoice.');
+  expect(control('wd-err').textContent).toContain('Please paste');
   await input('withdraw-invoice-input', ' lnbc-test '); await click('withdraw-pay-btn');
   expect(wallet.withdraw).toHaveBeenCalledWith('lnbc-test', expect.any(Function));
-  expect(control('withdraw-status').textContent).toBe(result.message);
-  expect(control<HTMLButtonElement>('withdraw-pay-btn').disabled).toBe(variant === 'success');
-  expect(control<HTMLTextAreaElement>('withdraw-invoice-input').value).toBe(variant === 'success' ? '' : ' lnbc-test ');
+  if (variant === 'success') {
+    expect(visible('wd-done')).toBe(true);
+    expect(control('wd-done').textContent).toContain('Payment sent!');
+  } else {
+    expect(visible('wd-done')).toBe(false);
+    expect(control('wd-err').textContent).toBe(result.message);
+    expect(control<HTMLInputElement>('withdraw-invoice-input').value).toBe(' lnbc-test ');
+  }
 });
 
-it('preserves the original ID order and top-level layout without a wrapper', () => {
-  mount();
-  expect(root.firstElementChild?.tagName).toBe('H1');
-  expect([...root.querySelectorAll('[id]')].map(element => element.id)).toEqual([
-    'wallet-widget', 'balance-display', 'deposit-btn', 'withdraw-btn',
-    'token-details-wrapper', 'token-details-toggle', 'token-details-panel', 'token-details-table', 'token-details-summary',
-    'withdraw-panel', 'withdraw-max-estimate', 'withdraw-invoice-input', 'withdraw-status', 'withdraw-pay-btn', 'withdraw-close-btn',
-    'invite-panel', 'invite-decode-error', 'invite-json', 'invite-join-btn', 'start-streaming-btn',
-    'join-form', 'session-id-input', 'join-btn', 'join-error', 'session-history-section', 'session-history-list',
-    'deposit-overlay', 'deposit-panel', 'deposit-panel-title', 'deposit-amount-row', 'deposit-amount-input', 'deposit-generate-btn',
-    'deposit-invoice-area', 'deposit-qr-canvas', 'deposit-invoice-text', 'deposit-copy-btn',
-    'deposit-success-area', 'deposit-checkmark', 'deposit-status', 'deposit-reset-countdown',
-    'deposit-footer', 'deposit-reset-btn', 'deposit-close-btn',
-  ]);
-  expect(root.querySelector('footer a')?.getAttribute('href')).toBe('/about.html');
-  const stamp = root.querySelector('footer .build-stamp')?.textContent;
-  expect(stamp).toBe(__BUILD_STAMP_LABEL__);
-  expect(stamp?.startsWith(`v${packageJson.version}`)).toBe(true);
-  expect(control('session-history-list').textContent).toBe('No sessions yet.');
-});
-
-it('displays expiry and reenables deposit controls', async () => {
-  vi.mocked(wallet.deposit).mockResolvedValue('expired');
-  mount(); await click('deposit-btn'); await input('deposit-amount-input', '16'); await click('deposit-generate-btn');
-  expect(control('deposit-status').textContent).toBe('Invoice expired — please try again.');
-  expect(control<HTMLButtonElement>('deposit-generate-btn').disabled).toBe(false);
-});
-
-it('copies invoices and estimates and clears timers and Escape listener on unmount', async () => {
+it('copies the deposit invoice and clears its timer on unmount', async () => {
   vi.useFakeTimers();
   const writeText = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal('navigator', { clipboard: { writeText } });
-  const removeListener = vi.spyOn(document, 'removeEventListener');
   vi.mocked(wallet.deposit).mockImplementation((_amount, invoice) => {
     invoice('lnbc-test'); return new Promise(() => {});
   });
-  mount(); await click('withdraw-btn');
-  root.querySelector<HTMLButtonElement>('.copy-amount-btn')!.click(); await flush();
-  expect(writeText).toHaveBeenCalledWith('29');
-  await click('deposit-btn'); await input('deposit-amount-input', '16'); await click('deposit-generate-btn');
+  mount();
+  await click('wallet-btn'); await click('wallet-deposit-btn');
+  await input('deposit-amount-input', '16'); await click('deposit-generate-btn');
   await click('deposit-copy-btn');
   expect(writeText).toHaveBeenCalledWith('lnbc-test');
-  expect(control('deposit-copy-btn').textContent).toBe('Copied!');
+  expect(control('deposit-copy-btn').textContent).toContain('Copied');
   app!.unmount(); app = undefined;
-  // Drain DOM/framework microtasks; the clipboard reset timers must be gone.
   await vi.advanceTimersByTimeAsync(0);
   expect(vi.getTimerCount()).toBe(0);
-  expect(removeListener).toHaveBeenCalledWith('keydown', expect.any(Function));
-  removeListener.mockRestore();
 });
 
-it('ignores an estimate that resolves after closing and reopening', async () => {
+it('ignores a withdrawal estimate that resolves after reopening the panel', async () => {
   let finish!: (value: { maxAmount: number; balance: number; inputFee: number; lightningBuffer: number }) => void;
   vi.mocked(wallet.estimateWithdrawal).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-  mount(); await click('withdraw-btn'); await click('withdraw-close-btn'); await click('withdraw-btn');
-  expect(control('withdraw-max-estimate').textContent).toContain('~29');
+  mount();
+  await click('wallet-btn');
+  await click('wallet-withdraw-btn'); await click('wallet-withdraw-btn'); await click('wallet-withdraw-btn');
+  expect(control('wd').textContent).toContain('29');
   finish({ maxAmount: 999, balance: 1000, inputFee: 0, lightningBuffer: 1 }); await flush();
-  expect(control('withdraw-max-estimate').textContent).toContain('~29');
+  expect(control('wd').textContent).toContain('29');
 });
 
-it('does not submit another payment while a closed-panel withdrawal settles', async () => {
-  let finish!: (value: WalletStatus) => void;
-  vi.mocked(wallet.withdraw).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
-  mount(); await click('withdraw-btn'); await input('withdraw-invoice-input', 'lnbc-test'); await click('withdraw-pay-btn');
-  await click('withdraw-close-btn'); await click('withdraw-btn');
-  await input('withdraw-invoice-input', 'lnbc-next'); await click('withdraw-pay-btn');
-  expect(wallet.withdraw).toHaveBeenCalledOnce();
-  finish({ variant: 'success', message: 'Payment sent!' }); await flush();
-  expect(control('withdraw-status').textContent).toBe('');
-  expect(control<HTMLTextAreaElement>('withdraw-invoice-input').value).toBe('lnbc-next');
-  expect(control<HTMLButtonElement>('withdraw-pay-btn').disabled).toBe(false);
+it('links to the technical page from the app bar', () => {
+  mount();
+  const link = [...root.querySelectorAll<HTMLAnchorElement>('a')].find(a => a.getAttribute('href') === '/how-it-works');
+  expect(link?.textContent).toContain('Technical details');
 });

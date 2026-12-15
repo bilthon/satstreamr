@@ -46,6 +46,7 @@ export class SignalingClient {
     this.ws = ws;
 
     ws.addEventListener('open', () => {
+      if (this.ws !== ws || this.intentionallyClosed) return;
       console.log('[signaling] connected');
       if (this.isReconnecting && this.sessionId !== null) {
         // Rejoin the same slot after reconnect, proving ownership with the stored token.
@@ -60,6 +61,7 @@ export class SignalingClient {
     });
 
     ws.addEventListener('close', () => {
+      if (this.ws !== ws) return;
       console.log('[signaling] disconnected');
       if (this.intentionallyClosed) {
         for (const handler of this.disconnectHandlers) {
@@ -78,10 +80,12 @@ export class SignalingClient {
     });
 
     ws.addEventListener('error', (event) => {
+      if (this.ws !== ws || this.intentionallyClosed) return;
       console.error('[signaling] error', event);
     });
 
     ws.addEventListener('message', (event: MessageEvent<string>) => {
+      if (this.ws !== ws || this.intentionallyClosed) return;
       try {
         const msg = JSON.parse(event.data) as SignalingMessage;
         console.log('[signaling] <-', redactForLog(msg));
@@ -104,13 +108,13 @@ export class SignalingClient {
           this.peerId = msg.peerId;
           this.rejoinToken = msg.rejoinToken;
           this.reconnectAttempt = 0;
-          for (const handler of this.reconnectedHandlers) {
-            handler();
-          }
         }
 
         for (const handler of this.messageHandlers) {
           handler(msg);
+        }
+        if (msg.type === 'session_rejoined' && !this.intentionallyClosed) {
+          for (const handler of this.reconnectedHandlers) handler();
         }
       } catch (err) {
         console.error('[signaling] failed to parse message', err);
@@ -195,13 +199,28 @@ export class SignalingClient {
     this.disconnectingHandlers.push(handler);
   }
 
+  reconnect(): void {
+    if (this.intentionallyClosed) return;
+    if (this.ws?.readyState === WebSocket.OPEN && this.sessionId !== null) {
+      this.sendRaw({ type: 'rejoin_session', sessionId: this.sessionId, peerId: this.peerId ?? '', rejoinToken: this.rejoinToken ?? '' });
+      return;
+    }
+    this.cancelReconnect();
+    const previous = this.ws;
+    this.ws = null;
+    previous?.close();
+    this.isReconnecting = true;
+    for (const handler of this.disconnectingHandlers) handler();
+    this.openSocket();
+  }
+
   /** Clean teardown — stops reconnection and closes the socket. */
   disconnect(): void {
     this.intentionallyClosed = true;
     this.cancelReconnect();
-    if (this.ws !== null) {
-      this.ws.close();
-    }
+    const previous = this.ws;
+    this.ws = null;
+    previous?.close();
   }
 
   get readyState(): number {

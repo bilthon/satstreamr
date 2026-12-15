@@ -23,10 +23,12 @@ export function createInvite(payload: InvitePayload): string {
 
 /**
  * Build a complete shareable invite URL using the current page origin.
- * Returns a URL of the form: `<origin>/room.html?session=<sessionId>`
+ * Returns a URL of the form: `<origin>/app?join=<encoded-invite>`. The encoded
+ * payload carries the full terms so the viewer sees them before accepting. The
+ * base64 is percent-encoded so `+` and `/` survive the query string intact.
  */
 export function createInviteUrl(payload: InvitePayload): string {
-  return `${window.location.origin}/room.html?session=${encodeURIComponent(payload.sessionId)}`;
+  return `${window.location.origin}/app?join=${encodeURIComponent(createInvite(payload))}`;
 }
 
 /**

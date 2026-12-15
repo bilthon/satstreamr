@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Satstreamr — App</title>
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="canonical" href="https://satstreamr.com/app" />
+    <meta name="theme-color" content="#10d9a0" />
+    <meta name="description" content="Your Satstreamr wallet: go live to earn sats per minute, join a stream with an invite link, and see your recent sessions." />
+    <meta name="robots" content="noindex" />
+    <link rel="stylesheet" href="/src/styles/components.css" />
+    <style>
+      /* /app-only rules (design/reference/app.html) */
+      .wallet-btn { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 8px 12px 8px 14px; border-radius: 999px; background: var(--surface); border: 1px solid rgba(247, 147, 26, .45); cursor: pointer; font-size: 14px; color: var(--ink); }
+      .action-card { flex: 1 1 280px; display: flex; flex-direction: column; gap: 14px; }
+      .action-card p, .action-card label { font-size: 15px; line-height: 1.55; color: var(--muted); }
+      .invite-box { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: var(--r-md); background: rgba(16, 217, 160, .07); font-size: 14px; color: var(--muted); }
+      .history-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 14px 0; border-top: 1px solid rgba(255, 255, 255, .06); font-size: 15px; }
+      .history-row .date { flex: 1 1 200px; color: var(--muted); }
+      .history-row .badge { padding: 4px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+      .badge.earned { background: rgba(16, 217, 160, .12); color: var(--teal); }
+      .badge.spent { background: rgba(247, 147, 26, .12); color: var(--orange); }
+      .history-row .dur { width: 100px; color: var(--muted); font: 14px var(--font-mono); }
+      .history-row .amt { width: 130px; margin-left: auto; text-align: right; font: 700 15px var(--font-mono); }
+      .balance-big { font: 700 clamp(36px, 9vw, 44px)/1 var(--font-mono); color: var(--orange); }
+      .price-hero { padding: 20px; border-radius: 14px; background: var(--bg); display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
+      .price-hero .big { font: 700 34px var(--font-mono); color: var(--orange); }
+      #dep { position: relative; }
+      .deposit-confetti-canvas { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+      .build-stamp { display: block; text-align: center; padding: 8px 0 16px; font: 11px var(--font-mono); color: var(--muted); opacity: .6; }
+    </style>
+  </head>
+  <body>
+    <script type="module" src="/src/pages/home.ts"></script>
+  </body>
+</html>

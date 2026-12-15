@@ -6,9 +6,6 @@
  * preSplitProofs is tested with mocks for:
  *   - wallet-store proof and chunk-plan helpers
  *   - CashuWallet instance methods (getFeesForProofs, swap) via @cashu/cashu-ts mock
- *
- * claimProofs is tested with mocks for:
- *   - CashuWallet.swap (plain swap, no privkey)
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -68,7 +65,7 @@ vi.mock('@cashu/cashu-ts', () => ({
 // ---------------------------------------------------------------------------
 
 import { addProofs, getChunkPlan, getProofs, removeProofs, setChunkPlan } from './wallet-store.js';
-import { preSplitProofs, claimProofs } from './cashu-wallet.js';
+import { preSplitProofs } from './cashu-wallet.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -241,72 +238,5 @@ describe('preSplitProofs', () => {
     );
     expect(addProofs).toHaveBeenCalledWith(sendProofs);
     expect(setChunkPlan).not.toHaveBeenCalled();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// claimProofs tests
-// ---------------------------------------------------------------------------
-
-describe('claimProofs', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mockGetFeesForProofs.mockReturnValue(0);
-    mockLoadMint.mockResolvedValue(undefined);
-    mockGetKeys.mockResolvedValue({ id: 'mock-keyset-id', unit: 'sat', keys: {} });
-  });
-
-  it('swaps proofs and returns success with new proofs', async () => {
-    const inProofs = [makeProof(5, 'in1')];
-    const keepProofs = [makeProof(4, 'keep1')];
-    const sendProofs = [makeProof(1, 'send1')];
-
-    mockGetFeesForProofs.mockReturnValue(0);
-    mockSwap.mockResolvedValue({ keep: keepProofs, send: sendProofs });
-
-    const result = await claimProofs(inProofs);
-
-    expect(result.success).toBe(true);
-    expect(result.newProofs).toEqual([...keepProofs, ...sendProofs]);
-    // Should call swap with amount = totalAmount - fee = 5 - 0 = 5
-    expect(mockSwap).toHaveBeenCalledWith(5, inProofs);
-  });
-
-  it('deducts fee from receiveAmount', async () => {
-    const inProofs = [makeProof(5, 'in1')];
-    const keepProofs = [makeProof(4, 'k1')];
-
-    mockGetFeesForProofs.mockReturnValue(1); // 1 sat fee
-    mockSwap.mockResolvedValue({ keep: keepProofs, send: [] });
-
-    const result = await claimProofs(inProofs);
-
-    // swap called with receiveAmount = 5 - 1 = 4
-    expect(mockSwap).toHaveBeenCalledWith(4, inProofs);
-    expect(result.success).toBe(true);
-  });
-
-  it('throws when fee exceeds proof total', async () => {
-    const inProofs = [makeProof(1, 'tiny')];
-
-    mockGetFeesForProofs.mockReturnValue(2); // fee exceeds total
-
-    await expect(claimProofs(inProofs)).rejects.toThrow(
-      'Proof total (1) cannot cover swap fee (2)'
-    );
-    expect(mockSwap).not.toHaveBeenCalled();
-  });
-
-  it('does not pass privkey to the swap call (plain swap, no P2PK)', async () => {
-    const inProofs = [makeProof(3, 'plain')];
-    mockSwap.mockResolvedValue({ keep: [makeProof(3, 'new')], send: [] });
-
-    await claimProofs(inProofs);
-
-    // swap should be called with exactly 2 arguments — no options object
-    expect(mockSwap).toHaveBeenCalledWith(3, inProofs);
-    // Verify no privkey option was passed
-    const callArgs = mockSwap.mock.calls[0] as unknown[];
-    expect(callArgs).toHaveLength(2);
   });
 });

@@ -113,7 +113,7 @@ test('Coin plays on a tutor credit; Off silences the next credit and remembers C
   await expect.poll(() => playback(tutor, 'restore')).toMatchObject([
     { src: expect.stringContaining('sats-coin.mp3'), result: 'playing' },
   ]);
-  await viewer.getByRole('button', { name: 'Leave Session', exact: true }).click();
+  await viewer.getByRole('button', { name: 'Leave', exact: true }).click();
   await expect(tutor.getByRole('dialog', { name: 'Session ended' })).toBeVisible();
   await expect(tutor.locator('#summary-sats')).toHaveText(String(mutedPaid));
   await proof.text('playback.txt', `Tutor URL: ${tutor.url()}\nViewer URL: ${viewer.url()}\nNative HTMLMediaElement.play trace (not mocked); playing means the native promise resolved.\nBefore: ${before}; Coin credit: ${paid}; Off credit: ${mutedPaid}.\nOff phase: zero audio play calls through the next credited payment plus one second.\n${JSON.stringify(await tutor.evaluate(() => window.tipPlayback), null, 2)}\n`);

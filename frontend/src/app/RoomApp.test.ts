@@ -9,7 +9,15 @@ import type { PeerConnection } from '../lib/peer-connection.js';
 import type { ReceiptCallbacks, SendingSessionOptions } from '../payments/session-payments.js';
 import type { DataChannelMessage } from '../types/data-channel.js';
 import { MintMismatchError } from '../lib/mint-guard.js';
-import { saveSession, loadSession } from '../lib/session-storage.js';
+import { saveSession, loadSession, saveStreamTerms } from '../lib/session-storage.js';
+
+const delivery = vi.hoisted(() => ({ live: true }));
+vi.mock('../lib/video-delivery.js', () => ({
+  observeVideoDelivery: (_connection: unknown, changed: (state: string) => void) => {
+    changed('live');
+    return { canPay: () => delivery.live, dispose: vi.fn() };
+  },
+}));
 
 const played: string[] = [];
 vi.stubGlobal('Audio', class {
@@ -41,9 +49,10 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
     onBudgetExhausted: (fn: typeof exhausted) => { exhausted = fn; },
     onChunkPaid: (fn: typeof paid) => { paid = fn; },
   };
-  const channel = { sendMessage: vi.fn(), onMessage: (fn: typeof channelMessage) => { channelMessage = fn; } };
+  const channel = { isOpen: true, sendMessage: vi.fn(), onMessage: (fn: typeof channelMessage) => { channelMessage = fn; } };
   const stopTrack = vi.fn();
-  const stream = { getTracks: () => [{ stop: stopTrack }] } as unknown as MediaStream;
+  const track = { stop: stopTrack, enabled: true };
+  const stream = { getTracks: () => [track] } as unknown as MediaStream;
   const receiver = { receive: vi.fn(), reset: vi.fn() };
   const quote = { amount: 10, feeReserve: 2, inputFee: 1, pay: vi.fn().mockResolvedValue({ paid: true, changeSats: 1 }) };
   const cashOut = {
@@ -60,7 +69,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
     onDisconnecting: (fn: () => void) => { disconnecting = fn; },
     onDisconnect: (fn: () => void) => { disconnected = fn; },
     onReconnected: (fn: () => void) => { reconnected = fn; },
-    setSessionId: vi.fn(), setPeerId: vi.fn(), setRejoinToken: vi.fn(), getPeerId: vi.fn(), send, disconnect: vi.fn(),
+    setSessionId: vi.fn(), setPeerId: vi.fn(), setRejoinToken: vi.fn(), getPeerId: vi.fn(), send, disconnect: vi.fn(), reconnect: vi.fn(),
   };
   const peers: Array<{
     onIceCandidate: ReturnType<typeof vi.fn>;
@@ -82,6 +91,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
       onTrack: null as PeerConnection['onTrack'],
       onIceStateChange: null as PeerConnection['onIceStateChange'],
       onDataChannel: null as PeerConnection['onDataChannel'],
+      getPeerConnection: vi.fn(),
       initMedia: vi.fn().mockResolvedValue(stream), close: vi.fn(), createPaymentChannel: vi.fn(),
       createOffer: vi.fn().mockResolvedValue({ type: 'offer', sdp: 'fake' }),
       handleOffer: vi.fn().mockResolvedValue({ type: 'answer', sdp: 'fake' }),
@@ -92,6 +102,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
   }
   let peer = options?.distinctPeers ? undefined : makePeer();
   const services: RoomServices = {
+    deposit: vi.fn().mockResolvedValue('paid'),
     createClient: () => client as unknown as SignalingClient,
     createPeer: () => {
       if (!options?.distinctPeers) return peer as unknown as PeerConnection;
@@ -102,9 +113,10 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
     wallet: { createCashOut: vi.fn().mockReturnValue(cashOut), estimateReceiptFee: vi.fn().mockResolvedValue(1) },
     sender: {
       getBalance: () => balance,
+      hasPendingPayment: () => false,
       onBalanceChange: vi.fn(fn => { balanceChanged = fn; return unsubscribe; }),
       prepare: vi.fn<(amount: number) => Promise<number>>().mockResolvedValue(10),
-      createSession: vi.fn((_transport, options) => { sessionOptions = options; return scheduler; }),
+      createSession: vi.fn((transport, options) => { transport.onMessage(() => {}); sessionOptions = options; return scheduler; }),
     },
     createReceiver: vi.fn(callbacks => { receipt = callbacks; return receiver; }),
     validateMint: vi.fn(), mintUrl: 'https://mint.test', isDev: true,
@@ -117,7 +129,7 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
   if (peer === undefined) throw new Error('peer was not created');
   const roomPeer = peer;
   return {
-    services, client, peer: roomPeer, peers, send, stream, stopTrack, scheduler, unsubscribe, receiver, cashOut, quote, channel,
+    services, client, peer: roomPeer, peers, send, stream, track, stopTrack, scheduler, unsubscribe, receiver, cashOut, quote, channel,
     receipt: () => receipt,
     connect: () => connected(),
     disconnecting: () => disconnecting(),
@@ -125,14 +137,16 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
     reconnected: () => reconnected(),
     message: (msg: SignalingMessage) => message(msg),
     balance: (value: number) => balanceChanged(value),
+    setWalletBalance(value: number) { balance = value; balanceChanged(value); },
     fail: (reason: string) => paymentFailure(reason),
     exhaust: () => exhausted(),
     paid: (id: number, total: number, remaining: number) => paid(id, total, remaining),
     receive: (amount: number) => receipt.onReceived(amount),
     channelMessage: (msg: DataChannelMessage) => channelMessage(msg),
+    canPay: () => sessionOptions.canPay?.(),
     persist: (chunkId: number, totalSatsPaid: number) => sessionOptions.onStateChange?.({ chunkId, totalSatsPaid }),
     openChannel() {
-      const raw = { onopen: null, onclose: null } as unknown as RTCDataChannel;
+      const raw = { onopen: null, onclose: null, readyState: 'open' } as unknown as RTCDataChannel;
       roomPeer.onDataChannel?.({ channel: raw } as RTCDataChannelEvent);
       raw.onopen?.call(raw, new Event('open'));
       return raw;
@@ -146,6 +160,7 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   played.length = 0;
+  delivery.live = true;
   vi.useRealTimers();
 });
 
@@ -159,6 +174,15 @@ it('selects tutor without a session query and creates only after Start Session',
   await flush();
   expect(h.send).toHaveBeenCalledWith({ type: 'create_session', mintUrl: 'https://mint.test', rateSatsPerInterval: 2, intervalSeconds: 10, freeSeconds: 0 });
   expect(root.querySelector<HTMLButtonElement>('#start-session-btn')!.disabled).toBe(true);
+});
+
+it('auto-creates the session from go-live terms without showing the rate form', async () => {
+  saveStreamTerms({ rateSats: 7, intervalSeconds: 30, freePreviewSeconds: 15 });
+  const h = harness();
+  h.connect();
+  await flush();
+  expect(h.send).toHaveBeenCalledWith({ type: 'create_session', mintUrl: 'https://mint.test', rateSatsPerInterval: 7, intervalSeconds: 30, freeSeconds: 15 });
+  expect(root.querySelector('#rate-config')!.getAttribute('style')).toContain('display: none');
 });
 
 const el = <T extends HTMLElement = HTMLElement>(id: string): T => root.querySelector<T>(`#${id}`)!;
@@ -179,6 +203,45 @@ async function acceptViewer(h: ReturnType<typeof harness>): Promise<void> {
   h.message({ type: 'offer', sessionId: 'demo', sdp: { type: 'offer', sdp: 'fake' } });
   await flush();
 }
+
+it('gates new payments on video, signaling and the open channel', async () => {
+  const h = harness('?session=demo');
+  await acceptViewer(h);
+  const raw = h.openChannel();
+  h.peer.onIceStateChange?.('connected');
+  expect(h.canPay()).toBe(true);
+  delivery.live = false;
+  expect(h.canPay()).toBe(false);
+  delivery.live = true;
+  h.disconnecting();
+  expect(h.canPay()).toBe(false);
+  h.reconnected();
+  expect(h.canPay()).toBe(true);
+  Object.defineProperty(raw, 'readyState', { value: 'closed' });
+  expect(h.canPay()).toBe(false);
+});
+
+it('keeps video mounted and gates debits while a session top-up prepares new chunks', async () => {
+  const h = harness('?session=demo');
+  await acceptViewer(h);
+  h.openChannel();
+  await flush();
+  const video = el('remote-video');
+  let prepared!: (chunks: number) => void;
+  vi.mocked(h.services.sender.prepare).mockReturnValueOnce(new Promise(resolve => { prepared = resolve; }));
+  await click('session-topup-btn');
+  const generate = [...el('session-topup').querySelectorAll('button')].find(button => button.textContent === 'Get invoice');
+  generate!.click();
+  await flush();
+  expect(h.services.deposit).toHaveBeenCalledWith(120, expect.any(Function), expect.any(AbortSignal));
+  expect(h.canPay()).toBe(false);
+  expect(el('remote-video')).toBe(video);
+  prepared(60);
+  await flush();
+  expect(h.canPay()).toBe(true);
+  expect(el('session-topup').textContent).toContain('Received 120 S');
+  expect(el('remote-video')).toBe(video);
+});
 
 it('delays the first charge by the free preview on the session', async () => {
   const h = harness('?session=demo');
@@ -264,7 +327,7 @@ it('keeps both video nodes and srcObject stable through rate, ceremony, receipt 
   expect(el('go-live-count').textContent).toBe('3');
   await vi.advanceTimersByTimeAsync(3400);
   await flush();
-  expect(el('invite-url').textContent).toContain('/room.html?session=demo');
+  expect(el('invite-url').textContent).toContain('/app?join=');
   h.message({ type: 'viewer_joined', viewerId: 'viewer' });
   await flush();
   expect(h.peer.createPaymentChannel.mock.invocationCallOrder[0]).toBeLessThan(h.peer.createOffer.mock.invocationCallOrder[0]!);
@@ -284,7 +347,7 @@ it('keeps both video nodes and srcObject stable through rate, ceremony, receipt 
   h.message({ type: 'session_ended' });
   expect(JSON.parse(localStorage.getItem('satstreamr_session_history')!).length).toBe(1);
   await click('summary-close-btn');
-  expect(h.services.navigate).toHaveBeenCalledWith('/');
+  expect(h.services.navigate).toHaveBeenCalledWith('/app');
   expect(loadSession()).toBeNull();
 });
 
@@ -322,9 +385,10 @@ it('rejoins saved tutor sessions and handles a stale-session error without inven
   h.message({ type: 'error', code: 'SESSION_NOT_FOUND', message: 'gone' });
   await flush();
   expect(loadSession()).toBeNull();
-  expect(el('status').textContent).toBe('connected -- configure rate and click Start Session');
-  await click('start-session-btn');
-  expect(h.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'create_session' }));
+  expect(el('connection-failed-overlay').textContent).toContain('membership has expired');
+  expect(h.client.disconnect).toHaveBeenCalled();
+  await click('leave-failed-connection-btn');
+  expect(h.services.navigate).toHaveBeenCalledWith('/app');
 });
 
 it('reacquires tutor media and renegotiates after session_rejoined', async () => {
@@ -338,6 +402,61 @@ it('reacquires tutor media and renegotiates after session_rejoined', async () =>
   expect(h.send).toHaveBeenCalledWith({ type: 'offer', sessionId: 'saved', sdp: { type: 'offer', sdp: 'fake' } });
   expect(el('rate-config').style.display).toBe('none');
   expect(el('exit-session-btn').style.display).toBe('inline-block');
+});
+
+it('restores a muted camera without re-enabling the microphone', async () => {
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', role: 'tutor', chunkCount: 0, totalSatsPaid: 0,
+    mediaSelection: { source: 'camera', microphone: false } });
+  const h = harness();
+  h.connect();
+  h.message({ type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'token', bufferedCount: 0 });
+  await flush();
+  expect(h.peer.initMedia).toHaveBeenCalledWith({ source: 'camera', microphone: false });
+  expect(loadSession()?.mediaSelection).toEqual({ source: 'camera', microphone: false });
+});
+
+it('waits for a screen-sharing gesture, allows retry, and keeps active media on reconnect', async () => {
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', role: 'tutor', chunkCount: 0, totalSatsPaid: 0,
+    mediaSelection: { source: 'screen', microphone: false } });
+  const h = harness();
+  h.connect();
+  const rejoined: SignalingMessage = { type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'token', bufferedCount: 0 };
+  h.message(rejoined);
+  await flush();
+  expect(h.peer.initMedia).not.toHaveBeenCalled();
+  expect(h.peer.createOffer).not.toHaveBeenCalled();
+  expect(el('media-recovery').textContent).toContain('will not open your camera');
+  h.peer.initMedia.mockRejectedValueOnce(new Error('Picker cancelled'));
+  await click('restore-media-btn');
+  expect(el('media-recovery').textContent).toContain('Picker cancelled');
+  expect(h.peer.createOffer).not.toHaveBeenCalled();
+  await click('restore-media-btn');
+  expect(h.peer.initMedia).toHaveBeenLastCalledWith({ source: 'screen', microphone: false });
+  expect(h.peer.createOffer).toHaveBeenCalledWith(h.stream);
+  expect(root.querySelector('#media-recovery')).toBeNull();
+  h.message(rejoined);
+  await flush();
+  expect(h.peer.initMedia).toHaveBeenCalledTimes(2);
+  expect(h.stopTrack).not.toHaveBeenCalled();
+  expect(loadSession()?.mediaSelection).toEqual({ source: 'screen', microphone: false });
+});
+
+it('stops recovered screen tracks if the user leaves while the picker is open', async () => {
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', role: 'tutor', chunkCount: 0, totalSatsPaid: 0,
+    mediaSelection: { source: 'screen', microphone: true } });
+  const h = harness();
+  let resolve!: (stream: MediaStream) => void;
+  h.peer.initMedia.mockReturnValue(new Promise<MediaStream>(done => { resolve = done; }));
+  h.connect();
+  h.message({ type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'token', bufferedCount: 0 });
+  await flush();
+  await click('restore-media-btn');
+  expect(el<HTMLButtonElement>('restore-media-btn').disabled).toBe(true);
+  await click('exit-session-btn');
+  resolve(h.stream);
+  await flush();
+  expect(h.stopTrack).toHaveBeenCalledOnce();
+  expect(h.peer.createOffer).not.toHaveBeenCalled();
 });
 
 it('shows the saved invite again after session_rejoined', async () => {
@@ -363,13 +482,35 @@ it('keeps the invite card hidden after rejoining a saved session without an invi
   expect(loadSession()).not.toHaveProperty('inviteUrl');
 });
 
+it('keeps the invite below earnings and outside the video after a viewer joins', async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  h.connect();
+  h.message(created);
+  await vi.advanceTimersByTimeAsync(4000);
+  await flush();
+  const invite = el('invite-section');
+  expect(invite.closest('aside')).not.toBeNull();
+  expect(invite.previousElementSibling?.id).toBe('tutor-stats');
+  expect(root.querySelector('.stage #invite-section')).toBeNull();
+  const url = el('invite-url').textContent;
+  h.message({ type: 'viewer_joined', viewerId: 'viewer-slot' });
+  await flush();
+  h.openChannel();
+  await flush();
+  expect(invite.style.display).not.toBe('none');
+  expect(el('invite-url').textContent).toBe(url);
+  expect(invite.textContent).toContain('Invite link');
+  expect(invite.textContent).not.toContain('Waiting for your viewer');
+});
+
 it('saves the invite URL with a created tutor session', async () => {
   const h = harness();
   h.connect();
   await click('start-session-btn');
   h.message(created);
   await flush();
-  expect(loadSession()?.inviteUrl).toContain('session=demo');
+  expect(loadSession()?.inviteUrl).toContain('/app?join=');
 });
 
 it('shows empty-wallet guidance without starting payments', async () => {
@@ -417,12 +558,27 @@ it('renders pending invite consent before connection and cancels without chargin
   expect(el('join-confirm-mint').querySelector('img')).toBeNull();
   h.connect();
   await click('join-confirm-cancel');
-  expect(h.services.navigate).toHaveBeenCalledWith('/');
+  expect(h.services.navigate).toHaveBeenCalledWith('/app');
   expect(h.client.disconnect).toHaveBeenCalled();
   expect(h.send).toHaveBeenCalledWith({ type: 'end_session', sessionId: 'demo' });
   expect(h.services.sender.prepare).not.toHaveBeenCalled();
   expect(h.peer.initMedia).not.toHaveBeenCalled();
   expect(sessionStorage.getItem('pending_join')).toBeNull();
+});
+
+it('honours prior consent from /app and joins without a second prompt', async () => {
+  vi.useFakeTimers();
+  sessionStorage.setItem('pending_join', JSON.stringify({ rateSatsPerInterval: 2, intervalSeconds: 10, mintUrl: 'https://mint.test', consented: true }));
+  const h = harness('?session=demo');
+  await flush();
+  // The viewer already accepted the terms on /app, so no dialog appears.
+  expect(el('join-confirm-overlay').classList.contains('hidden')).toBe(true);
+  h.connect();
+  h.message(created);
+  await flush();
+  // Wallet preparation proceeds automatically on the authoritative session info.
+  expect(h.services.sender.prepare).toHaveBeenCalledWith(2);
+  expect(sessionStorage.getItem('pending_join')).not.toBeNull();
 });
 
 it('blocks a mint mismatch and preserves the empty session query viewer role', async () => {
@@ -465,7 +621,7 @@ it('restores viewer counters, updates budget, pauses/reconnects and releases cha
   h.disconnecting();
   await flush();
   expect(el('reconnect-overlay').style.display).toBe('flex');
-  expect(h.scheduler.stop).toHaveBeenCalled();
+  expect(h.canPay()).toBe(false);
   h.reconnected();
   await flush();
   expect(el('status').textContent).toBe('reconnected -- session demo');
@@ -480,18 +636,209 @@ it('restores viewer counters, updates budget, pauses/reconnects and releases cha
   expect(h.client.disconnect).toHaveBeenCalled();
 });
 
-it('ends an exhausted viewer session and stops media/scheduling', async () => {
+it.each(['tutor', 'viewer'] as const)('ends %s reconnection after 30 seconds and ignores late transport recovery', async role => {
+  vi.useFakeTimers();
+  const h = harness(role === 'viewer' ? '?session=demo' : '');
+  if (role === 'viewer') await acceptViewer(h);
+  else { h.connect(); h.message(created); await flush(); }
+  h.openChannel();
+  h.disconnecting();
+  await vi.advanceTimersByTimeAsync(20_000);
+  h.disconnecting();
+  await vi.advanceTimersByTimeAsync(9_999); await flush();
+  expect(root.querySelector('#connection-failed-overlay')).toBeNull();
+  await vi.advanceTimersByTimeAsync(1); await flush();
+  expect(el('connection-failed-overlay').textContent).toContain('30 seconds');
+  expect(document.activeElement).toBe(el('retry-connection-btn'));
+  expect(el('status').textContent).toBe('connection lost');
+  expect(h.stopTrack).toHaveBeenCalled();
+  expect(h.client.disconnect).toHaveBeenCalled();
+  if (role === 'viewer') expect(h.scheduler.stop).toHaveBeenCalled();
+  h.reconnected(); h.peer.onIceStateChange?.('connected'); h.openChannel(); await flush();
+  expect(el('connection-failed-overlay')).not.toBeNull();
+  expect(loadSession()).not.toBeNull();
+  await click('retry-connection-btn');
+  expect(h.services.navigate).toHaveBeenCalledWith(role === 'tutor' ? '/app/session' : '/app/session?session=demo');
+  await click('leave-failed-connection-btn');
+  expect(h.services.navigate).toHaveBeenLastCalledWith('/app');
+  expect(loadSession()).toBeNull();
+});
+
+it('does not call WebRTC recovery complete just because signaling is back', async () => {
+  vi.useFakeTimers();
+  const h = harness('?session=demo'); await acceptViewer(h); h.openChannel();
+  h.peer.onIceStateChange?.('failed');
+  expect(h.client.reconnect).toHaveBeenCalledOnce();
+  h.reconnected(); await flush();
+  expect(el('reconnect-overlay').style.display).toBe('flex');
+  expect(h.canPay()).toBe(false);
+  h.openChannel();
+  h.peer.onIceStateChange?.('connected'); await flush();
+  expect(el('reconnect-overlay').style.display).toBe('none');
+  expect(h.canPay()).toBe(true);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(root.querySelector('#connection-failed-overlay')).toBeNull();
+});
+
+it('does not turn Leave into a reconnection failure', async () => {
+  vi.useFakeTimers();
+  const h = harness('?session=demo'); await acceptViewer(h); const raw = h.openChannel();
+  await click('exit-session-btn');
+  raw.onclose?.call(raw, new Event('close'));
+  h.disconnecting();
+  await vi.advanceTimersByTimeAsync(35_000); await flush();
+  expect(el('session-summary-overlay').classList.contains('visible')).toBe(true);
+  expect(root.querySelector('#connection-failed-overlay')).toBeNull();
+  expect(h.client.reconnect).not.toHaveBeenCalled();
+});
+
+it('does not mistake temporarily reserved preparation funds for an exhausted wallet', async () => {
+  const h = harness('?session=demo');
+  let prepared!: (chunks: number) => void;
+  vi.mocked(h.services.sender.prepare).mockReturnValueOnce(new Promise(resolve => { prepared = resolve; }));
+  await acceptViewer(h);
+  h.setWalletBalance(0);
+  h.openChannel();
+  await flush();
+  expect(root.querySelector('#out-of-sats-overlay')).toBeNull();
+  expect(h.canPay()).toBe(false);
+  h.setWalletBalance(20);
+  prepared(10);
+  await flush();
+  expect(h.canPay()).toBe(true);
+  expect(loadSession()?.fundingEndsAt).toBeUndefined();
+});
+
+it('gives an exhausted viewer 60 seconds to top up before ending', async () => {
+  vi.useFakeTimers();
   const h = harness('?session=demo');
   await acceptViewer(h);
   h.openChannel();
   h.exhaust();
   await flush();
-  expect(el('error').textContent).toBe('Budget exhausted — session ended');
+  expect(el('out-of-sats-overlay').textContent).toContain('Top up within 60 s');
+  expect(el('session-summary-overlay').classList.contains('visible')).toBe(false);
+  expect(h.stopTrack).not.toHaveBeenCalled();
+  expect(h.canPay()).toBe(false);
+  expect(h.channel.sendMessage).toHaveBeenCalledWith({ type: 'viewer_status', status: 'outOfSats', deadline: Date.now() + 60_000 });
+  await vi.advanceTimersByTimeAsync(60_000);
+  await flush();
   expect(el('session-summary-overlay').classList.contains('visible')).toBe(true);
   expect(h.scheduler.stop).toHaveBeenCalled();
   expect(h.unsubscribe).toHaveBeenCalled();
   expect(h.stopTrack).toHaveBeenCalled();
   expect(h.client.disconnect).toHaveBeenCalled();
+});
+
+it('resumes an exhausted session after a top-up and cancels the grace deadline', async () => {
+  vi.useFakeTimers();
+  const h = harness('?session=demo');
+  await acceptViewer(h);
+  h.openChannel();
+  h.exhaust();
+  await flush();
+  await click('session-topup-btn');
+  [...el('session-topup').querySelectorAll('button')].find(button => button.textContent === 'Get invoice')!.click();
+  await flush();
+  expect(root.querySelector('#out-of-sats-overlay')).toBeNull();
+  expect(h.channel.sendMessage).toHaveBeenCalledWith({ type: 'viewer_status', status: 'live' });
+  expect(h.scheduler.start).toHaveBeenCalledTimes(2);
+  expect(h.canPay()).toBe(true);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(el('session-summary-overlay').classList.contains('visible')).toBe(false);
+  expect(loadSession()?.fundingEndsAt).toBeUndefined();
+});
+
+it('keeps media for 30 seconds of mint grace, does not extend it on retries, and resumes only for the pending chunk', async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  h.connect(); h.message(created); await flush(); h.openChannel();
+  const pending: DataChannelMessage = { type: 'payment_pending', chunkId: 4, reason: 'offline' };
+  h.receipt().sendMessage(pending); await flush();
+  const deadline = Date.now() + 30_000;
+  expect(loadSession()?.mintGrace).toEqual({ chunkId: 4, deadline });
+  expect(el('mint-grace-status').textContent).toContain('Video pauses in 30 s');
+  expect(el('payment-paused-banner').classList.contains('visible')).toBe(false);
+  await vi.advanceTimersByTimeAsync(20_000);
+  h.receipt().sendMessage(pending);
+  h.receipt().sendMessage({ type: 'payment_ack', chunkId: 3 });
+  h.receipt().onReady();
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(h.track.enabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(1); await flush();
+  expect(h.track.enabled).toBe(false);
+  expect(el('payment-paused-banner').textContent).toContain('Video paused');
+  expect(loadSession()?.mintGrace?.deadline).toBe(deadline);
+  h.channelMessage({ type: 'viewer_status', status: 'live' });
+  expect(h.track.enabled).toBe(false);
+  h.receipt().sendMessage({ type: 'payment_ack', chunkId: 4 }); await flush();
+  expect(h.track.enabled).toBe(true);
+  expect(loadSession()?.mintGrace).toBeUndefined();
+  expect(el('payment-paused-banner').classList.contains('visible')).toBe(false);
+  expect(h.stopTrack).not.toHaveBeenCalled();
+});
+
+it('cancels mint expiry on early confirmation and preserves a separate funding pause', async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  h.connect(); h.message(created); await flush(); h.openChannel();
+  h.receipt().sendMessage({ type: 'payment_pending', chunkId: 0, reason: 'offline' });
+  await vi.advanceTimersByTimeAsync(5_000);
+  h.channelMessage({ type: 'viewer_status', status: 'outOfSats', deadline: Date.now() + 60_000 });
+  h.receipt().sendMessage({ type: 'payment_ack', chunkId: 0 });
+  expect(h.track.enabled).toBe(false);
+  h.channelMessage({ type: 'viewer_status', status: 'live' });
+  expect(h.track.enabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(30_000); await flush();
+  expect(h.track.enabled).toBe(true);
+  expect(root.querySelector('#mint-grace-status')).toBeNull();
+});
+
+it('restores an expired mint grace before attaching reacquired media and publishes it on reconnect', async () => {
+  vi.useFakeTimers();
+  const mintGrace = { chunkId: 2, deadline: Date.now() - 1000 };
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', role: 'tutor', chunkCount: 2, totalSatsPaid: 2, mintGrace });
+  const h = harness(); h.connect();
+  h.message({ type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'token', bufferedCount: 0 });
+  await flush(); h.openChannel();
+  expect(h.track.enabled).toBe(false);
+  expect(loadSession()?.mintGrace).toEqual(mintGrace);
+  expect(h.channel.sendMessage).toHaveBeenCalledWith({ type: 'mint_status', ...mintGrace });
+  h.receipt().sendMessage({ type: 'payment_ack', chunkId: 2 });
+  expect(h.track.enabled).toBe(true);
+});
+
+it('shows the streamer mint deadline to the viewer without stopping payment recovery', async () => {
+  vi.useFakeTimers();
+  const h = harness('?session=demo'); await acceptViewer(h); h.openChannel();
+  const deadline = Date.now() + 30_000;
+  h.channelMessage({ type: 'mint_status', chunkId: 2, deadline }); await flush();
+  expect(el('mint-grace-status').textContent).toContain('30 s');
+  await vi.advanceTimersByTimeAsync(30_000); await flush();
+  expect(el('payment-paused-banner').textContent).toContain('Video paused');
+  expect(h.scheduler.stop).not.toHaveBeenCalled();
+  h.channelMessage({ type: 'mint_status', chunkId: 1, deadline: null }); await flush();
+  expect(el('payment-paused-banner').textContent).toContain('Video paused');
+  h.channelMessage({ type: 'mint_status', chunkId: 2, deadline: null });
+  h.paid(2, 6, 14); await flush();
+  expect(el('payment-paused-banner').classList.contains('visible')).toBe(false);
+  expect(root.querySelector('#mint-grace-status')).toBeNull();
+});
+
+it('shows the viewer funding deadline to the streamer and clears it on recovery', async () => {
+  vi.useFakeTimers();
+  const h = harness();
+  h.connect(); h.message(created);
+  await flush();
+  h.openChannel();
+  h.channelMessage({ type: 'viewer_status', status: 'outOfSats', deadline: Date.now() + 60_000 });
+  await flush();
+  expect(el('out-of-sats-overlay').textContent).toContain('Your viewer ran out of sats');
+  h.channelMessage({ type: 'viewer_status', status: 'live' });
+  await flush();
+  expect(root.querySelector('#out-of-sats-overlay')).toBeNull();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(el('session-summary-overlay').classList.contains('visible')).toBe(false);
 });
 
 it('stops media that resolves after unmount without preparing a new session', async () => {
@@ -648,7 +995,7 @@ it('answers a renegotiated tutor offer on a fresh peer', async () => {
   expect(h.send.mock.calls.filter(([msg]) => msg.type === 'answer')).toHaveLength(2);
 });
 
-it('ignores a late close from the replaced peer channel', async () => {
+it('ignores late channel, ICE and track events from a replaced peer', async () => {
   const h = harness('?session=demo', 20, { distinctPeers: true });
   h.connect();
   h.message(created);
@@ -667,7 +1014,15 @@ it('ignores a late close from the replaced peer channel', async () => {
   await flush();
   open(h.peers.length - 1);
   h.scheduler.stop.mockClear();
+  h.send.mockClear();
+  const before = el<HTMLVideoElement>('remote-video').srcObject;
   old.onclose?.call(old, new Event('close'));
+  h.peers[0]!.onIceStateChange?.('failed');
+  h.peers[0]!.onIceCandidate.mock.calls[0]?.[0]({ candidate: 'stale' });
+  h.peers[0]!.onTrack?.({ streams: [h.stream] } as unknown as RTCTrackEvent);
+  expect(el<HTMLVideoElement>('remote-video').srcObject).toBe(before);
+  expect(h.send).not.toHaveBeenCalled();
+  expect(h.client.reconnect).not.toHaveBeenCalled();
   expect(h.scheduler.stop).not.toHaveBeenCalled();
   expect(el('dc-status').textContent).toBe('payment channel: open');
 });

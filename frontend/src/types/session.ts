@@ -1,4 +1,11 @@
+import type { MediaSelection } from '../lib/media-capture.js';
+
 export type Role = 'tutor' | 'viewer';
+
+export interface MintGrace {
+  chunkId: number;
+  deadline: number;
+}
 
 export interface SessionState {
   sessionId: string;
@@ -12,4 +19,7 @@ export interface SessionState {
   rejoinToken?: string;
   /** Tutor only: the invite shown when the session was created, restored after a reload. */
   inviteUrl?: string;
+  mediaSelection?: MediaSelection;
+  fundingEndsAt?: number | undefined;
+  mintGrace?: MintGrace | undefined;
 }

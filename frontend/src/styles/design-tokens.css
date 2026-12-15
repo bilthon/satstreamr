@@ -87,6 +87,33 @@
   --duration-fast: 150ms;
   --duration-normal: 250ms;
   --duration-slow: 400ms;
+
+  /* ----------------------------------------------------------------
+     Short-name tokens ported from design/reference/styles.css. The
+     --color-* variables above stay so the existing home/room CSS keeps
+     working during the move; new pages read these short names.
+     ---------------------------------------------------------------- */
+  color-scheme: dark;
+  --bg: #0a0b14;
+  --bg-band: #0e1020;
+  --surface: #111827;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-strong: rgba(255, 255, 255, 0.16);
+  --ink: #eef2ff;
+  --muted: #8892b0;
+  --orange: #f7931a;
+  --orange-hi: #ffb35c;
+  --teal: #10d9a0;
+  --cashu: #e3cba6;
+  --amber: #f5b66b;
+  --red: #ff8a8a;
+  --red-dot: #ff6b6b;
+  --r-sm: 10px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 20px;
+  --r-2xl: 24px;
+  --pad-x: clamp(16px, 4vw, 32px);
 }
 
 .sat { font-family: 'Satoshi Symbol', sans-serif; }

@@ -94,9 +94,11 @@ describe('getProofs', () => {
     expect(getProofs()).toEqual([]);
   });
 
-  it('returns an empty array when the stored value is invalid JSON', () => {
+  it('fails closed without overwriting corrupt wallet data', () => {
     localStorageMock.setItem('satstreamr_wallet_proofs', 'not-json{{{');
-    expect(getProofs()).toEqual([]);
+    expect(() => getProofs()).toThrow();
+    expect(() => setProofs([])).toThrow();
+    expect(localStorageMock.getItem('satstreamr_wallet_proofs')).toBe('not-json{{{');
   });
 
   it('returns the stored proofs', () => {
@@ -114,9 +116,10 @@ describe('setProofs', () => {
     setProofs(proofs);
     const raw = localStorageMock.getItem('satstreamr_wallet_proofs');
     expect(raw).not.toBeNull();
-    const parsed = JSON.parse(raw as string) as Proof[];
-    expect(parsed).toHaveLength(1);
-    expect(parsed[0]?.amount).toBe(8);
+    const parsed = JSON.parse(raw as string) as { version: number; proofs: Proof[] };
+    expect(parsed.version).toBe(1);
+    expect(parsed.proofs).toHaveLength(1);
+    expect(parsed.proofs[0]?.amount).toBe(8);
   });
 
   it('overwrites existing proofs', () => {
@@ -229,6 +232,17 @@ describe('prepared payments', () => {
 });
 
 describe('onBalanceChange', () => {
+  it('does not report a committed wallet update as failed when an observer throws', () => {
+    const broken = onBalanceChange(() => { throw new Error('UI failure'); });
+    const notified = vi.fn();
+    const healthy = onBalanceChange(notified);
+    try {
+      expect(() => addProofs([makeProof(3)])).not.toThrow();
+      expect(getBalance()).toBe(3);
+      expect(notified).toHaveBeenCalledExactlyOnceWith(3);
+    } finally { broken(); healthy(); }
+  });
+
   it('calls the callback after setProofs', () => {
     const cb = vi.fn();
     const unsub = onBalanceChange(cb);

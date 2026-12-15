@@ -22,13 +22,32 @@ export type PaymentNackMessage = {
   reason: string;
 };
 
+export type PaymentPendingMessage = {
+  type: 'payment_pending';
+  chunkId: number;
+  reason: string;
+};
+
 export type SessionPausedMessage = {
   type: 'session_paused';
   reason: string;
 };
 
+export type MintStatusMessage = {
+  type: 'mint_status';
+  chunkId: number;
+  deadline: number | null;
+};
+
+export type ViewerStatusMessage =
+  | { type: 'viewer_status'; status: 'live' | 'videoFrozen' }
+  | { type: 'viewer_status'; status: 'outOfSats'; deadline: number };
+
 export type DataChannelMessage =
   | TokenPaymentMessage
   | PaymentAckMessage
   | PaymentNackMessage
-  | SessionPausedMessage;
+  | PaymentPendingMessage
+  | SessionPausedMessage
+  | ViewerStatusMessage
+  | MintStatusMessage;

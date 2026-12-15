@@ -1,7 +1,10 @@
 import type { DataChannel } from '../lib/data-channel.js';
+import type { ViewerStatusMessage } from '../types/data-channel.js';
 import type { SendingSession } from '../payments/session-payments.js';
+import { ConnectionRecovery } from '../lib/connection-recovery.js';
 import { MintMismatchError } from '../lib/mint-guard.js';
 import { saveSession, loadSession, updateSession, clearSession } from '../lib/session-storage.js';
+import { observeVideoDelivery } from '../lib/video-delivery.js';
 import { wireSharedPeerHandlers } from '../lib/peer-setup.js';
 import type { RoomActions, RoomContext } from './use-room.js';
 
@@ -16,20 +19,38 @@ export function useViewer(room: RoomContext): RoomActions {
   let invitedRate: number | null = null;
   let invitedInterval: number | null = null;
   let invitedMint: string | null = null;
+  let invitedConsent = false;
   let confirmationShown = false;
   let assignedPeerId = '';
   let assignedRejoinToken = '';
   let localStream: MediaStream | null = null;
   let dataChannel: DataChannel | null = null;
   let scheduler: SendingSession | null = null;
+  let videoDelivery: ReturnType<typeof observeVideoDelivery> | undefined;
+  let signalingConnected = false;
+  let walletReady = false;
+  let preparing: Promise<number> | undefined;
+  let fundingTimer: ReturnType<typeof setInterval> | undefined;
+  let fundingDeadline: number | undefined;
   let totalSats = 0;
   let totalChunks = 0;
+  let latestMintChunk = -1;
   let ended = false;
   let countdownTimer: ReturnType<typeof setInterval> | undefined;
   let unsubscribeBalance: (() => void) | undefined;
   let resolveDecision: ((accepted: boolean) => void) | undefined;
   const decision = new Promise<boolean>(resolve => { resolveDecision = resolve; });
-  const active = (): boolean => room.alive() && !ended;
+  const active = (): boolean => room.alive() && !ended && state.connection.kind !== 'failed';
+  const recovery = new ConnectionRecovery(value => { state.connection = value; }, () => {
+    ui.setStatus('connection lost');
+    ui.setDcStatus('closed');
+    clearFundingWait();
+    stopCountdown();
+    room.setMintDeadline(null);
+    releaseChannel();
+    stopMedia();
+    client.disconnect();
+  });
 
   try {
     const raw = sessionStorage.getItem('pending_join');
@@ -39,6 +60,7 @@ export function useViewer(room: RoomContext): RoomActions {
       if (typeof pending['intervalSeconds'] === 'number') interval = invitedInterval = pending['intervalSeconds'];
       if (typeof pending['freeSeconds'] === 'number' && pending['freeSeconds'] >= 0) freeSeconds = Math.floor(pending['freeSeconds']);
       if (typeof pending['mintUrl'] === 'string') invitedMint = pending['mintUrl'];
+      if (pending['consented'] === true) invitedConsent = true;
     }
   } catch {
     // Unavailable or malformed invite storage remains non-fatal.
@@ -62,7 +84,9 @@ export function useViewer(room: RoomContext): RoomActions {
     } else {
       state.joinDuration = balance === 0 ? '0 — deposit first' : '—';
     }
-    if (confirmationShown) return;
+    // A viewer who accepted the terms on /app never sees a second prompt; the
+    // dialog fields are still populated in case other code reads them.
+    if (confirmationShown || invitedConsent) return;
     confirmationShown = true;
     state.joinVisible = true;
     room.focusJoin();
@@ -76,8 +100,11 @@ export function useViewer(room: RoomContext): RoomActions {
 
   // Preserve invite-before-socket consent presentation. No media or wallet
   // preparation happens until the same decision promise resolves to true.
+  // A viewer who already accepted the terms on /app carries consent forward,
+  // so the session page honours it instead of prompting a second time.
   if (invitedRate !== null && invitedInterval !== null) {
-    showConfirm(invitedRate, invitedInterval, invitedMint);
+    if (invitedConsent) decide(true);
+    else showConfirm(invitedRate, invitedInterval, invitedMint);
   }
   let peer = services.createPeer();
   let tutorOfferArrived = false;
@@ -85,6 +112,64 @@ export function useViewer(room: RoomContext): RoomActions {
   let offerGeneration = 0;
   let iceServers: RTCIceServer[] | undefined;
   const client = services.createClient();
+
+  function notifyStatus(message: ViewerStatusMessage): void {
+    if (!active() || !dataChannel?.isOpen) return;
+    dataChannel.sendMessage(message);
+  }
+
+  function clearFundingWait(): void {
+    clearInterval(fundingTimer);
+    fundingTimer = undefined;
+    fundingDeadline = undefined;
+    state.fundingRemaining = null;
+  }
+
+  function waitForFunds(): void {
+    if (fundingTimer !== undefined && fundingDeadline !== undefined) {
+      notifyStatus({ type: 'viewer_status', status: 'outOfSats', deadline: fundingDeadline });
+      return;
+    }
+    walletReady = false;
+    const savedDeadline = loadSession()?.fundingEndsAt;
+    const deadline = typeof savedDeadline === 'number' && Number.isFinite(savedDeadline)
+      ? Math.min(savedDeadline, Date.now() + 60_000) : Date.now() + 60_000;
+    fundingDeadline = deadline;
+    updateSession({ fundingEndsAt: deadline });
+    const tick = (): void => {
+      state.fundingRemaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      if (state.fundingRemaining === 0) {
+        if (sessionId !== null) client.send({ type: 'end_session', sessionId });
+        endSession();
+        client.disconnect();
+      }
+    };
+    fundingTimer = setInterval(tick, 1000);
+    notifyStatus({ type: 'viewer_status', status: 'outOfSats', deadline });
+    tick();
+  }
+
+  async function preparePayments(): Promise<number> {
+    if (preparing) return preparing;
+    walletReady = false;
+    preparing = payments.prepare(rate);
+    try {
+      const chunks = await preparing;
+      if (active()) {
+        walletReady = true;
+        if (loadSession()?.fundingEndsAt !== undefined) {
+          clearFundingWait();
+          updateSession({ fundingEndsAt: undefined });
+          notifyStatus({ type: 'viewer_status', status: 'live' });
+          scheduler?.start();
+        }
+      }
+      return chunks;
+    } finally {
+      preparing = undefined;
+      if (active()) updateBudget(payments.getBalance());
+    }
+  }
 
   function stopCountdown(): void {
     clearInterval(countdownTimer);
@@ -114,8 +199,10 @@ export function useViewer(room: RoomContext): RoomActions {
     if (!active()) return;
     state.budget = balance;
     const remaining = rate <= 0 || interval <= 0 ? Infinity : Math.floor(balance / rate) * interval;
+    // Warn once less than three minutes of paid time remains; the final
+    // ten-second countdown still takes over below.
     if (remaining <= 10) enterPhase('countdown', remaining);
-    else if (remaining <= 60) enterPhase('warning');
+    else if (remaining < 180) enterPhase('warning');
     else enterPhase('normal');
     state.duration = rate <= 0 || interval <= 0 ? '—' : `~${Math.floor(balance / rate * interval / 60)} min at current rate`;
   }
@@ -128,12 +215,16 @@ export function useViewer(room: RoomContext): RoomActions {
   }
 
   function stopMedia(): void {
+    videoDelivery?.dispose();
     peer.close();
     localStream?.getTracks().forEach(track => track.stop());
   }
 
   function endSession(): void {
     ended = true;
+    recovery.dispose();
+    client.disconnect();
+    clearFundingWait();
     scheduler?.stop();
     stopCountdown();
     enterPhase('normal');
@@ -169,16 +260,29 @@ export function useViewer(room: RoomContext): RoomActions {
     } catch {
       // Optional invite storage can be unavailable.
     }
-    services.navigate('/');
+    services.navigate('/app');
   }
 
   function setupPeer(): void {
     const owner = peer;
-    wireSharedPeerHandlers(peer, () => sessionId, client, ui.setStatus, room.remoteVideo());
+    wireSharedPeerHandlers(peer, () => sessionId, client, ui.setStatus, room.remoteVideo(), ice => {
+        if (ice === 'connected' || ice === 'completed') recovery.restored('peer');
+        else if (ice === 'disconnected' || ice === 'failed' || ice === 'closed') {
+          if (recovery.lost('peer')) client.reconnect();
+        }
+      }, () => active() && owner === peer);
+    const delivery = observeVideoDelivery(peer.getPeerConnection(), status => {
+      if (active() && owner === peer) {
+        state.videoDelivery = status;
+        if (state.fundingRemaining === null) notifyStatus({ type: 'viewer_status', status: status === 'live' ? 'live' : 'videoFrozen' });
+      }
+    });
+    videoDelivery = delivery;
     peer.onDataChannel = event => {
       const raw = event.channel;
       raw.onopen = () => {
-        if (!active()) return;
+        if (!active() || owner !== peer) return;
+        recovery.restored('channel');
         dataChannel = services.createChannel(raw);
         ui.setDcStatus('open');
         const saved = loadSession();
@@ -204,24 +308,36 @@ export function useViewer(room: RoomContext): RoomActions {
         state.paused = false;
         unsubscribeBalance = payments.onBalanceChange(updateBudget);
 
-        scheduler = payments.createSession(dataChannel, {
+        if (sessionId === null) return;
+        const channel = dataChannel;
+        scheduler = payments.createSession({
+          sendMessage: message => channel.sendMessage(message),
+          onMessage: handler => channel.onMessage(message => {
+            if (active() && owner === peer && message.type === 'mint_status' && message.chunkId >= latestMintChunk) {
+              latestMintChunk = message.chunkId;
+              room.setMintDeadline(message.deadline);
+              if (message.deadline !== null) state.paused = true;
+            }
+            handler(message);
+          }),
+        }, {
+          sessionId,
+          canPay: () => active() && state.connection.kind === 'connected' && walletReady && owner === peer && signalingConnected && raw.readyState === 'open' && delivery.canPay(),
           intervalSecs: interval,
           chunkSats: rate,
           initialDelaySecs,
           initialChunkId,
           initialTotalSatsPaid,
-          onStateChange: counters => updateSession({ chunkCount: counters.chunkId, totalSatsPaid: counters.totalSatsPaid }),
+          onStateChange: counters => {
+            totalSats = counters.totalSatsPaid;
+            totalChunks = counters.chunkId;
+            updateSession({ chunkCount: counters.chunkId, totalSatsPaid: counters.totalSatsPaid });
+          },
         });
         scheduler.onBudgetExhausted(() => {
           if (!active()) return;
-          ui.showError('Budget exhausted — session ended');
           stopCountdown();
-          scheduler?.stop();
-          releaseChannel();
-          stopMedia();
-          ended = true;
-          room.showSummary(totalSats, totalChunks);
-          client.disconnect();
+          waitForFunds();
         });
         scheduler.onPaymentFailure(reason => {
           if (!active()) return;
@@ -236,15 +352,23 @@ export function useViewer(room: RoomContext): RoomActions {
           state.chunkPulse = true;
           state.chunkAnimation++;
           room.later(() => { state.chunkPulse = false; }, 500);
+          if (state.paused) state.error = '';
           state.paused = false;
+          room.setMintDeadline(null);
+          if (!walletReady && payments.getBalance() >= rate) {
+            void preparePayments().catch(() => { if (active()) ui.showError('Payment settled. Wallet preparation needs a retry.'); });
+          }
         });
-        scheduler.start();
+        if (payments.hasPendingPayment(sessionId)) scheduler.start();
+        else if (saved?.fundingEndsAt !== undefined || (walletReady && payments.getBalance() < rate)) waitForFunds();
+        else scheduler.start();
       };
       raw.onclose = () => {
         // A replaced peer's channel can close after the new one opened; leave the new one alone.
-        if (owner !== peer) return;
+        if (!active() || owner !== peer) return;
         ui.setDcStatus('closed');
         releaseChannel();
+        if (recovery.lost('channel')) client.reconnect();
       };
     };
   }
@@ -296,8 +420,11 @@ export function useViewer(room: RoomContext): RoomActions {
   }
 
   function renewPeer(): void {
-    peer.close();
+    videoDelivery?.dispose();
+    recovery.expectPeer();
+    const previous = peer;
     peer = services.createPeer();
+    previous.close();
     setupPeer();
     if (iceServers) peer.useIceServers(iceServers);
   }
@@ -305,7 +432,8 @@ export function useViewer(room: RoomContext): RoomActions {
   setupPeer();
   client.onConnect(() => {
     if (!active()) return;
-    ui.hideReconnectOverlay();
+    signalingConnected = true;
+    recovery.restored('signaling');
     if (sessionId === null) {
       ui.showError('No session ID found in URL. Add ?session=<id> to the URL.');
       ui.setStatus('error -- no session ID');
@@ -334,22 +462,26 @@ export function useViewer(room: RoomContext): RoomActions {
         chunkCount: same ? existing.chunkCount ?? 0 : 0,
         totalSatsPaid: same ? existing.totalSatsPaid ?? 0 : 0,
         ...(same && typeof existing.freeEndsAt === 'number' ? { freeEndsAt: existing.freeEndsAt } : {}),
+        ...(same && typeof existing.fundingEndsAt === 'number' ? { fundingEndsAt: existing.fundingEndsAt } : {}),
       });
       ui.setStatus('joining session…');
       void startMedia();
     });
   });
   client.onDisconnecting(() => {
-    ui.showReconnectOverlay();
+    if (!active()) return;
+    signalingConnected = false;
+    recovery.lost('signaling');
     ui.setStatus('reconnecting…');
-    scheduler?.stop();
   });
   client.onDisconnect(() => {
+    signalingConnected = false;
     ui.setStatus('disconnected');
-    scheduler?.stop();
   });
   client.onReconnected(() => {
-    ui.hideReconnectOverlay();
+    if (!active()) return;
+    signalingConnected = true;
+    recovery.restored('signaling');
     const saved = loadSession();
     ui.setStatus(saved ? `reconnected -- session ${saved.sessionId}` : 'reconnected');
     if (saved) state.sessionDisplay = `Session: ${saved.sessionId}`;
@@ -389,14 +521,18 @@ export function useViewer(room: RoomContext): RoomActions {
           ui.setStatus('preparing wallet…');
           // Once preparation starts, its own wallet rollback/completion remains
           // independent of this view. Only late status/error display is suppressed.
-          void payments.prepare(rate).then(() => {
+          void preparePayments().then(() => {
             if (active() && !tutorOfferArrived) ui.setStatus('wallet ready — waiting for tutor…');
           }).catch(error => {
-            if (active()) ui.showError(`Pre-split failed: ${error instanceof Error ? error.message : String(error)}`);
+            if (!active()) return;
+            if (sessionId !== null && payments.hasPendingPayment(sessionId)) ui.showError('Payment settlement pending. Retrying when connected.');
+            else if (payments.getBalance() < rate) waitForFunds();
+            else ui.showError(`Pre-split failed: ${error instanceof Error ? error.message : String(error)}`);
           });
         });
         break;
       case 'offer':
+        recovery.expectPeer();
         // A later offer means the tutor rebuilt its connection (for example after a page
         // reload). The old peer already carries our tracks, so answer on a fresh one.
         // Swap synchronously so the tutor's trickled candidates reach the new peer.
@@ -408,6 +544,11 @@ export function useViewer(room: RoomContext): RoomActions {
         void peer.addIceCandidate(message.candidate as RTCIceCandidateInit);
         break;
       case 'error':
+        if (message.code === 'SESSION_NOT_FOUND' || message.code === 'REJOIN_UNAUTHORIZED' || message.code === 'PEER_NOT_FOUND') {
+          clearSession();
+          recovery.fail('This session membership has expired or could not be restored. Return to the app to join again.', false);
+          break;
+        }
         ui.showError(`Signaling error: ${message.code}${message.message !== undefined ? ' -- ' + message.message : ''}`);
         break;
       case 'session_ended':
@@ -418,15 +559,30 @@ export function useViewer(room: RoomContext): RoomActions {
 
   room.onDispose(() => {
     ended = true;
+    recovery.dispose();
     decide(false);
     for (const finish of mediaWaits) finish();
     stopCountdown();
+    clearFundingWait();
     releaseChannel();
     stopMedia();
     client.disconnect();
   });
 
   return {
+    async topUp(amount, onInvoice, signal) {
+      const result = await services.deposit(amount, onInvoice, signal);
+      if (result === 'paid' && active()) {
+        // Settlement survives closing the panel. Preparation must finish before new debits.
+        if (preparing) await preparing;
+        try { await preparePayments(); }
+        catch (error) {
+          throw new Error(`Deposit credited, but payments could not be prepared: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      return result;
+    },
+    resumeMedia() {},
     leave() {
       if (sessionId !== null) client.send({ type: 'end_session', sessionId });
       endSession();

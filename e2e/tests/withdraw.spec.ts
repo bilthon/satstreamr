@@ -21,7 +21,7 @@ test('viewer withdraws 100 sats to a settled regtest Lightning invoice', async (
   await proof.text('deposit-pay-command.txt', `bash infra/verify/pay-invoice.sh '${funding.invoice}'\n`);
   await proof.text('deposit-pay.txt', funding.payment);
 
-  const balance = viewer.locator('#balance-display');
+  const balance = viewer.locator('#bar-balance');
   const readBalance = async () => Number((await balance.innerText()).replace(/[^0-9]/g, ''));
   const before = await readBalance();
   expect(before).toBe(1000);
@@ -31,17 +31,16 @@ test('viewer withdraws 100 sats to a settled regtest Lightning invoice', async (
   await proof.text('create-invoice.json', invoice.output);
   await proof.text('invoice.txt', invoice.payment_request + '\n');
 
+  await viewer.locator('#wallet-btn').click();
   await viewer.getByRole('button', { name: 'Withdraw', exact: true }).click();
-  await expect(viewer.getByRole('heading', { name: 'Withdraw via Lightning', exact: true })).toBeVisible();
-  await viewer.getByPlaceholder('Paste Lightning invoice here', { exact: true }).fill(invoice.payment_request);
+  await viewer.getByLabel('Paste a Lightning invoice').fill(invoice.payment_request);
   await proof.text('pay-action.txt', `URL: ${viewer.url()}\nPaste invoice.txt into #withdraw-invoice-input; click Pay Invoice.\nBalance before: ${before} S\n`);
-  await viewer.getByRole('button', { name: 'Pay Invoice', exact: true }).click();
-  const status = viewer.locator('#withdraw-status');
+  await viewer.getByRole('button', { name: 'Pay invoice', exact: true }).click();
+  const status = viewer.locator('#wd-done');
   await expect(status).toBeVisible();
-  await expect(status).toHaveClass('status-success');
-  await expect(status).toHaveText(/^Payment sent!( \(\d+ sats fee change returned\))?$/);
+  await expect(status).toContainText('Payment sent!');
   await expect.poll(readBalance).toBeLessThan(before);
-  await expect(viewer.getByRole('button', { name: 'Pay Invoice', exact: true })).toBeDisabled();
+  await expect(viewer.locator('#wd-form')).toBeHidden();
   await proof.page(viewer, 'paid');
 
   await proof.text('lookup-command.txt', `docker ${customer.join(' ')} lookupinvoice ${invoice.r_hash}\n`);

@@ -6,8 +6,6 @@
  * Wraps @cashu/cashu-ts to provide the Cashu operations needed by the
  * payment flow:
  *   - preSplitProofs  — NUT-03 swap that pre-splits proofs into exact-denomination chunks
- *   - claimProofs     — NUT-03 plain swap to claim received proofs (tutor side)
- *   - checkTokenState — NUT-07 proof state query
  *
  * The mint URL is resolved via getMintUrl() from lib/config.ts: it prefers
  * VITE_MINT_URL when set, otherwise uses the Vite proxy path /mint so the
@@ -231,38 +229,6 @@ export async function preSplitProofs(
   return groups.length;
 }
 
-/**
- * Claims plain unlocked Cashu proofs by performing a NUT-03 swap.
- *
- * No private key or P2PK signature required — the proofs are plain unlocked
- * tokens. The tutor calls this to convert received proofs into fresh ones.
- * The swap fee is borne by the tutor (deducted from `receiveAmount`).
- *
- * @param proofs  Plain unlocked proofs received from the viewer.
- * @returns `{ success: true, newProofs }` on successful claim.
- */
-export async function claimProofs(
-  proofs: Proof[]
-): Promise<{ success: boolean; newProofs: Proof[] }> {
-  const { wallet } = await buildWallet();
-
-  const totalAmount = proofs.reduce((s, p) => s + p.amount, 0);
-  const fee = wallet.getFeesForProofs(proofs);
-  const receiveAmount = totalAmount - fee;
-
-  if (receiveAmount <= 0) {
-    throw new Error(
-      `Proof total (${totalAmount}) cannot cover swap fee (${fee})`
-    );
-  }
-
-  // Plain swap — no privkey, no P2PK.
-  const swapResult = await wallet.swap(receiveAmount, proofs);
-
-  const newProofs = [...swapResult.keep, ...swapResult.send];
-  return { success: true, newProofs };
-}
-
 // ---------------------------------------------------------------------------
 // Melt (cash-out) — NUT-05
 // ---------------------------------------------------------------------------
@@ -343,38 +309,4 @@ export async function estimateMaxWithdrawable(): Promise<{
   const proofs = getProofs();
   const balance = proofs.reduce((s, p) => s + p.amount, 0);
   return meltSpendLimit(balance, wallet.getFeesForProofs(proofs));
-}
-
-/**
- * Checks the spend state of a set of Cashu proofs (NUT-07).
- *
- * All proofs in a single payment chunk share the same state (they were minted
- * together and are redeemed together), so this returns the state of the first
- * proof as a convenience.
- *
- * @param proofs  The proofs to check.
- * @returns `"unspent"`, `"spent"`, or `"pending"`.
- */
-export async function checkTokenState(
-  proofs: Proof[]
-): Promise<'unspent' | 'spent' | 'pending'> {
-  const { wallet } = await buildWallet();
-  const states = await wallet.checkProofsStates(proofs);
-
-  if (states.length === 0) {
-    throw new Error('checkProofsStates returned an empty response');
-  }
-
-  const firstState = states[0]!.state;
-
-  switch (firstState) {
-    case 'UNSPENT':
-      return 'unspent';
-    case 'SPENT':
-      return 'spent';
-    case 'PENDING':
-      return 'pending';
-    default:
-      throw new Error(`Unknown proof state: ${String(firstState)}`);
-  }
 }

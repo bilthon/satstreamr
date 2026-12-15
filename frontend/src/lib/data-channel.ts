@@ -10,7 +10,7 @@
 
 import type { DataChannelMessage } from '../types/data-channel.js';
 
-const KNOWN_TYPES = new Set<string>(['token_payment', 'payment_ack', 'payment_nack', 'session_paused']);
+const KNOWN_TYPES = new Set<string>(['token_payment', 'payment_ack', 'payment_nack', 'payment_pending', 'session_paused', 'viewer_status', 'mint_status']);
 
 export class DataChannel {
   private readonly channel: RTCDataChannel;
@@ -35,12 +35,26 @@ export class DataChannel {
         typeof (parsed as Record<string, unknown>)['type'] !== 'string' ||
         !KNOWN_TYPES.has((parsed as Record<string, unknown>)['type'] as string)
       ) {
-        console.warn('[datachannel] received message with unknown type — ignoring', parsed);
+        console.warn('[datachannel] received message with unknown type — ignoring');
         return;
       }
 
+      if (parsed.type === 'token_payment' || parsed.type === 'payment_ack' || parsed.type === 'payment_nack' || parsed.type === 'payment_pending') {
+        if (!('chunkId' in parsed) || typeof parsed.chunkId !== 'number' || !Number.isSafeInteger(parsed.chunkId) || parsed.chunkId < 0) return;
+        if (parsed.type === 'token_payment' && (!('encodedToken' in parsed) || typeof parsed.encodedToken !== 'string')) return;
+        if ((parsed.type === 'payment_pending' || parsed.type === 'payment_nack') && (!('reason' in parsed) || typeof parsed.reason !== 'string')) return;
+      }
+      if (parsed.type === 'mint_status') {
+        if (!('chunkId' in parsed) || typeof parsed.chunkId !== 'number' || !Number.isSafeInteger(parsed.chunkId) || parsed.chunkId < 0) return;
+        if (!('deadline' in parsed) || (parsed.deadline !== null && (typeof parsed.deadline !== 'number' || !Number.isFinite(parsed.deadline)))) return;
+      }
+      if (parsed.type === 'viewer_status') {
+        if (!('status' in parsed)) return;
+        if (parsed.status !== 'live' && parsed.status !== 'videoFrozen' && parsed.status !== 'outOfSats') return;
+        if (parsed.status === 'outOfSats' && (!('deadline' in parsed) || typeof parsed.deadline !== 'number' || !Number.isFinite(parsed.deadline))) return;
+      }
       const msg = parsed as DataChannelMessage;
-      console.log('[datachannel] ←', msg);
+      console.debug('[datachannel] received', msg.type);
       this.messageHandler?.(msg);
     };
 
@@ -62,7 +76,7 @@ export class DataChannel {
       );
     }
     const serialized = JSON.stringify(msg);
-    console.log('[datachannel] →', msg);
+    console.debug('[datachannel] sending', msg.type);
     this.channel.send(serialized);
   }
 

@@ -68,15 +68,15 @@ describe('createInviteUrl', () => {
     expect(url.startsWith('http://localhost:5173')).toBe(true);
   });
 
-  it('includes the ?session= query parameter with the session ID', () => {
+  it('includes the /app?join= route with the encoded invite', () => {
     const url = createInviteUrl(SAMPLE_PAYLOAD);
-    expect(url).toContain('/room.html?session=abc123');
+    expect(url).toContain('/app?join=');
   });
 
-  it('the ?session= value matches the original sessionId', () => {
+  it('round-trips the encoded payload through the query string', () => {
     const url = createInviteUrl(SAMPLE_PAYLOAD);
-    const sid = new URL(url).searchParams.get('session');
-    expect(sid).toBe(SAMPLE_PAYLOAD.sessionId);
+    const code = new URL(url).searchParams.get('join');
+    expect(parseInvite(code!)).toEqual(SAMPLE_PAYLOAD);
   });
 });
 

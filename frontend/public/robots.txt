@@ -1,6 +1,6 @@
 User-agent: *
 Allow: /
-Allow: /about.html
-Disallow: /room.html
+Allow: /how-it-works
+Disallow: /app/session
 
 Sitemap: https://satstreamr.com/sitemap.xml
