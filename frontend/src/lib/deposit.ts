@@ -1,170 +1,99 @@
-/**
- * deposit.ts
- *
- * "Fund your wallet" flow for satstreamr.
- *
- * Implements the Lightning-to-Cashu deposit process:
- *   1. requestMintQuote  — asks the mint for a BOLT11 invoice
- *   2. checkMintQuote    — polls whether the user has paid the invoice
- *   3. pollForPayment    — automates the polling loop with timeout
- *   4. mintProofsFromQuote — mints Cashu proofs once paid, stores them locally
- *
- * The mint URL is resolved via getMintUrl() from lib/config.ts: it prefers
- * VITE_MINT_URL when set, otherwise uses the Vite proxy path /mint so the
- * app works on both localhost and LAN without manual configuration.
- */
-
-import type { Proof } from '@cashu/cashu-ts';
+import { CashuMint, OutputData, type Proof } from '@cashu/cashu-ts';
 import { buildWallet } from './cashu-wallet.js';
-import { addProofs } from './wallet-store.js';
 import { getMintUrl } from './config.js';
+import { mintRequest, restoreOutputs, saveOutputs, unblind } from './mint-outputs.js';
+import { readWalletJournal, type PendingDeposit } from './payment-journal.js';
+import { updateWallet } from './wallet-store.js';
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
+export const DEPOSIT_PENDING = 'Deposit not yet credited. Check pending deposits in the app. If you already paid, do not pay again.';
+const settlements = new Map<string, Promise<Proof[]>>();
 
-/**
- * Requests a Lightning invoice from the Cashu mint for the given amount.
- *
- * Issues a NUT-04 mint quote request (POST /v1/mint/quote/bolt11).
- *
- * @param amountSats  Amount to deposit in satoshis.
- * @returns `{ quote, invoice }` — the opaque quote ID and the BOLT11 invoice string.
- * @throws On non-200 HTTP responses or network errors.
- */
-export async function requestMintQuote(
-  amountSats: number
-): Promise<{ quote: string; invoice: string }> {
-  const mintUrl = getMintUrl();
-
-  const response = await fetch(`${mintUrl}/v1/mint/quote/bolt11`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ amount: amountSats, unit: 'sat' }),
+export async function requestMintQuote(amount: number): Promise<{ quote: string; invoice: string }> {
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Invalid deposit amount');
+  const mint = getMintUrl();
+  const response = await mintRequest(fetch(`${mint}/v1/mint/quote/bolt11`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount, unit: 'sat' }),
+  }));
+  if (!response.ok) throw new Error(`requestMintQuote failed: HTTP ${response.status}`);
+  const data: unknown = await mintRequest(response.json());
+  if (!data || typeof data !== 'object' || !('quote' in data) || typeof data.quote !== 'string' || !data.quote
+    || !('request' in data) || typeof data.request !== 'string' || !data.request) throw new Error('Invalid deposit quote');
+  if (('amount' in data && data.amount !== amount) || ('unit' in data && data.unit !== 'sat')) throw new Error('Unexpected deposit terms');
+  const quote = data.quote;
+  updateWallet(journal => {
+    const deposits = journal.deposits ??= [];
+    if (deposits.some(item => item.mint === mint && item.quote === quote)) throw new Error('Duplicate deposit quote');
+    deposits.push({ mint, quote, amount, plan: null });
   });
-
-  if (!response.ok) {
-    const text = await response.text().catch(() => '(no body)');
-    throw new Error(`requestMintQuote failed: HTTP ${response.status} — ${text}`);
-  }
-
-  const data = (await response.json()) as { quote: string; request: string };
-  return { quote: data.quote, invoice: data.request };
+  return { quote, invoice: data.request };
 }
 
-/**
- * Checks whether the Lightning invoice for a previously issued mint quote has
- * been paid.
- *
- * Issues a NUT-04 quote state check (GET /v1/mint/quote/bolt11/{quoteId}).
- *
- * @param quoteId  The quote ID returned by `requestMintQuote`.
- * @returns `{ paid: true }` if the invoice has been paid, `{ paid: false }` otherwise.
- * @throws On non-200 HTTP responses or network errors.
- */
-export async function checkMintQuote(quoteId: string): Promise<{ paid: boolean }> {
-  const mintUrl = getMintUrl();
-
-  const response = await fetch(`${mintUrl}/v1/mint/quote/bolt11/${quoteId}`);
-
-  if (!response.ok) {
-    const text = await response.text().catch(() => '(no body)');
-    throw new Error(`checkMintQuote failed: HTTP ${response.status} — ${text}`);
-  }
-
-  const data = (await response.json()) as { state: string; paid?: boolean };
-
-  // The mint may return either a `paid` boolean field (older NUT-04) or a
-  // `state` string field (newer NUT-04 revision: "UNPAID" | "PAID" | "ISSUED").
-  const paid =
-    data.paid === true ||
-    data.state === 'PAID' ||
-    data.state === 'ISSUED';
-
-  return { paid };
+export async function checkMintQuote(quote: string): Promise<{ paid: boolean; issued: boolean }> {
+  const response = await mintRequest(fetch(`${getMintUrl()}/v1/mint/quote/bolt11/${encodeURIComponent(quote)}`, { cache: 'no-store' }));
+  if (!response.ok) throw new Error(`checkMintQuote failed: HTTP ${response.status}`);
+  const data: unknown = await mintRequest(response.json());
+  if (!data || typeof data !== 'object') throw new Error('Invalid deposit status');
+  if ('quote' in data && data.quote !== quote) throw new Error('Mismatched deposit quote');
+  const state = 'state' in data ? data.state : undefined;
+  const issued = state === 'ISSUED';
+  const paid = issued || state === 'PAID' || (state === undefined && 'paid' in data && data.paid === true);
+  return { paid, issued };
 }
 
-/**
- * Polls `checkMintQuote` at a regular interval until the invoice is paid or
- * the timeout is exceeded.
- *
- * Uses a Promise + setTimeout chain (no setInterval) so cleanup is reliable
- * on both the paid and timed-out paths.
- *
- * @param quoteId     The quote ID to poll.
- * @param opts.intervalMs  Polling interval in milliseconds (default 3000).
- * @param opts.timeoutMs   Maximum wait time in milliseconds (default 600000 = 10 min).
- * @returns `true` if the invoice was paid before the timeout, `false` otherwise.
- */
-export function pollForPayment(
-  quoteId: string,
-  opts?: { intervalMs?: number; timeoutMs?: number }
-): Promise<boolean> {
-  const intervalMs = opts?.intervalMs ?? 3_000;
-  const timeoutMs = opts?.timeoutMs ?? 600_000;
+function sameDeposit(item: PendingDeposit, quote: string): boolean {
+  return item.mint === getMintUrl() && item.quote === quote;
+}
 
-  return new Promise<boolean>((resolve) => {
-    let settled = false;
-    let pollHandle: ReturnType<typeof setTimeout> | null = null;
-
-    const timeoutHandle = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        if (pollHandle !== null) clearTimeout(pollHandle);
-        resolve(false);
-      }
-    }, timeoutMs);
-
-    async function poll(): Promise<void> {
-      if (settled) return;
-
-      try {
-        const { paid } = await checkMintQuote(quoteId);
-        if (paid) {
-          if (!settled) {
-            settled = true;
-            clearTimeout(timeoutHandle);
-            resolve(true);
-          }
-          return;
-        }
-      } catch {
-        // Swallow transient network errors and keep polling.
-      }
-
-      if (!settled) {
-        pollHandle = setTimeout(() => {
-          void poll();
-        }, intervalMs);
-      }
+async function settle(quote: string, amount: number): Promise<Proof[]> {
+  const pending = readWalletJournal().deposits?.find(item => sameDeposit(item, quote));
+  if (!pending || pending.amount !== amount) throw new Error(DEPOSIT_PENDING);
+  const mint = new CashuMint(pending.mint);
+  let plan = pending.plan;
+  let proofs = plan ? await restoreOutputs(mint, plan) : null;
+  if (!proofs) {
+    const status = await checkMintQuote(quote);
+    if (!status.paid || status.issued) throw new Error(DEPOSIT_PENDING);
+    if (!plan) {
+      const { mintKeys } = await mintRequest(buildWallet());
+      const saved = saveOutputs(mintKeys, OutputData.createRandomData(amount, mintKeys));
+      updateWallet(journal => {
+        const current = journal.deposits?.find(item => sameDeposit(item, quote));
+        if (!current || current.plan || current.amount !== amount) throw new Error(DEPOSIT_PENDING);
+        current.plan = saved;
+      });
+      plan = saved;
     }
-
-    void poll();
+    const result = await mintRequest(mint.mint({ quote, outputs: plan.outputs.map(output => output.message) }));
+    proofs = unblind(plan, result.signatures);
+  }
+  const received = proofs;
+  if (received.reduce((sum, proof) => sum + proof.amount, 0) !== amount) throw new Error(DEPOSIT_PENDING);
+  const first = plan?.outputs[0]?.message.B_;
+  updateWallet(journal => {
+    const current = journal.deposits?.find(item => sameDeposit(item, quote));
+    if (!first || current?.plan?.outputs[0]?.message.B_ !== first) throw new Error(DEPOSIT_PENDING);
+    journal.proofs.push(...received);
+    journal.deposits = journal.deposits?.filter(item => item !== current) ?? [];
   });
+  return received;
 }
 
-/**
- * Mints Cashu proofs for a previously paid mint quote and stores them in the
- * local wallet store.
- *
- * @param quoteId     The quote ID returned by `requestMintQuote`.
- * @param amountSats  The amount (in satoshis) that was requested in the quote.
- * @returns The newly minted proofs.
- * @throws If the mint call fails or returns no proofs.
- */
-export async function mintProofsFromQuote(
-  quoteId: string,
-  amountSats: number
-): Promise<Proof[]> {
-  const { wallet } = await buildWallet();
+export function mintProofsFromQuote(quote: string, amount: number): Promise<Proof[]> {
+  const key = JSON.stringify([getMintUrl(), quote, amount]);
+  const running = settlements.get(key);
+  if (running) return running;
+  const attempt = settle(quote, amount).catch(() => { throw new Error(DEPOSIT_PENDING); })
+    .finally(() => settlements.delete(key));
+  settlements.set(key, attempt);
+  return attempt;
+}
 
-  const proofs = await wallet.mintProofs(amountSats, quoteId);
-
-  if (!proofs || proofs.length === 0) {
-    throw new Error('mintProofs returned an empty proof array');
+export async function recoverDeposits(): Promise<void> {
+  const deposits = readWalletJournal().deposits ?? [];
+  for (const item of deposits) {
+    if (item.mint !== getMintUrl()) continue;
+    try { await mintProofsFromQuote(item.quote, item.amount); }
+    catch { /* Each unresolved quote stays saved independently. */ }
   }
-
-  addProofs(proofs);
-
-  return proofs;
 }

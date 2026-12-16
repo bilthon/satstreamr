@@ -2,6 +2,7 @@
 export interface HomeWalletSnapshot {
   balance: number;
   reservedPreparationSats?: number;
+  pendingDeposits?: { count: number; amount: number };
   cashu: {
     denominations: { amount: number; count: number; subtotal: number }[];
     proofCount: number;
@@ -23,6 +24,7 @@ export interface WalletStatus {
 export interface HomeWallet {
   snapshot(): HomeWalletSnapshot;
   recoverPreparation(): Promise<void>;
+  recoverDeposits(): Promise<void>;
   subscribe(listener: (snapshot: HomeWalletSnapshot) => void): () => void;
   estimateWithdrawal(): Promise<WithdrawalEstimate>;
   /** Abort suppresses invoice display, not wallet completion after quote submission.

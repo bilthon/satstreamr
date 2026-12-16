@@ -23,6 +23,7 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
 
   const state = reactive({
     wallet: wallet.snapshot(),
+    depositRecovery: 'idle' as 'idle' | 'checking' | 'pending',
     preparationRecovery: 'idle' as 'idle' | 'checking' | 'pending',
     mintUrl,
     detailsOpen: false,
@@ -206,6 +207,7 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
       }
     } catch (error) {
       if (current()) {
+        state.invoice = '';
         depositStatus(error instanceof Error ? error.message : String(error), 'error');
       }
     } finally {
@@ -618,6 +620,7 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
       state.wallet = snapshot;
     });
     state.wallet = wallet.snapshot();
+    if (state.wallet.pendingDeposits) void retryDeposits();
 
     // An invite link lands straight on the terms; a bad one shows the error.
     if (state.activeInvite) {
@@ -642,6 +645,17 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
     }
   });
 
+  async function retryDeposits(): Promise<void> {
+    if (state.depositRecovery === 'checking') return;
+    state.depositRecovery = 'checking';
+    try {
+      await wallet.recoverDeposits();
+      if (alive) state.depositRecovery = state.wallet.pendingDeposits ? 'pending' : 'idle';
+    } catch {
+      if (alive) state.depositRecovery = 'pending';
+    }
+  }
+
   async function retryPreparation(): Promise<void> {
     if (state.preparationRecovery === 'checking') return;
     state.preparationRecovery = 'checking';
@@ -656,6 +670,7 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
   return {
     state,
     retryPreparation,
+    retryDeposits,
     terms,
     affordability,
     visibleHistory,

@@ -20,7 +20,14 @@ export interface PendingPreparation {
   groupSize: number;
   chunks: number;
 }
+export interface PendingDeposit {
+  mint: string;
+  quote: string;
+  amount: number;
+  plan: ClaimPlan | null;
+}
 export interface WalletJournal {
+  deposits?: PendingDeposit[];
   preparation?: PendingPreparation;
   version: 1;
   proofs: Proof[];
@@ -45,6 +52,11 @@ function plan(value: unknown): value is ClaimPlan {
       && typeof output.message.id === 'string' && typeof output.message.B_ === 'string'
       && typeof output.factor === 'string' && /^\d+$/.test(output.factor)
       && Array.isArray(output.secret) && output.secret.length > 0 && output.secret.every(byte => natural(byte) && byte < 256));
+}
+function deposit(value: unknown): value is PendingDeposit {
+  return object(value) && typeof value.mint === 'string' && typeof value.quote === 'string' && value.quote.length > 0
+    && natural(value.amount) && value.amount > 0 && (value.plan === null || (plan(value.plan)
+      && value.plan.outputs.reduce((sum, output) => sum + output.message.amount, 0) === value.amount));
 }
 function preparation(value: unknown): value is PendingPreparation {
   return object(value) && typeof value.mint === 'string' && Array.isArray(value.inputs)
@@ -78,8 +90,10 @@ export function readWalletJournal(): WalletJournal {
   if (Array.isArray(value) && value.every(proof)) return { version: 1, proofs: value, receipts: {}, outgoing: {} };
   if (object(value) && value.version === 1 && Array.isArray(value.proofs) && value.proofs.every(proof)
     && receipts(value.receipts) && outgoingPayments(value.outgoing)
+    && (value.deposits === undefined || (Array.isArray(value.deposits) && value.deposits.every(deposit)))
     && (value.preparation === undefined || preparation(value.preparation))) {
     return { version: 1, proofs: value.proofs, receipts: value.receipts, outgoing: value.outgoing,
+      ...(value.deposits ? { deposits: value.deposits } : {}),
       ...(value.preparation ? { preparation: value.preparation } : {}) };
   }
   throw new Error('Invalid wallet journal. Payments are disabled; stored funds have not been overwritten.');
