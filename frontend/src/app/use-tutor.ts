@@ -418,10 +418,10 @@ export function useTutor(room: RoomContext): RoomActions {
       if (result.paid) {
         clearInvoiceCountdown();
         state.invoice = '';
-        const note = result.changeSats > 0 ? ` (${result.changeSats} sats fee change returned)` : '';
+        const note = result.changeSats > 0 ? ` (${result.changeSats} sats change returned)` : '';
         setCashoutStatus(`✓ Payment sent!${note}`);
       } else {
-        setCashoutStatus('Payment not confirmed by mint. Please retry.', true);
+        setCashoutStatus('Invoice unpaid. Reserved funds returned.', true);
         state.cashoutDisabled = false;
       }
     } catch (error) {

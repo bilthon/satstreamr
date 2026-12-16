@@ -875,7 +875,7 @@ it.each(['paid', 'unpaid', 'quote-error', 'pay-error'] as const)('preserves tuto
   if (outcome === 'quote-error') h.cashOut.quote.mockRejectedValue(new Error('quote offline'));
   if (outcome === 'pay-error') h.quote.pay.mockRejectedValue(new Error('pay offline'));
   await click('pay-invoice-btn');
-  const expected = { paid: '✓ Payment sent! (1 sats fee change returned)', unpaid: 'Payment not confirmed by mint. Please retry.', 'quote-error': 'quote offline', 'pay-error': 'pay offline' };
+  const expected = { paid: '✓ Payment sent! (1 sats change returned)', unpaid: 'Invoice unpaid. Reserved funds returned.', 'quote-error': 'quote offline', 'pay-error': 'pay offline' };
   expect(el('cashout-status').textContent).toBe(expected[outcome]);
   expect(el<HTMLButtonElement>('pay-invoice-btn').disabled).toBe(outcome === 'paid');
   if (outcome === 'paid') {
