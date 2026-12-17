@@ -12,7 +12,16 @@ export interface OutgoingPayment {
   totalSatsPaid: number;
   pending: { token: string; amount: number } | null;
 }
+export interface PendingPreparation {
+  mint: string;
+  inputs: Proof[];
+  plan: ClaimPlan;
+  chunkSats: number;
+  groupSize: number;
+  chunks: number;
+}
 export interface WalletJournal {
+  preparation?: PendingPreparation;
   version: 1;
   proofs: Proof[];
   receipts: Record<string, Receipt>;
@@ -36,6 +45,12 @@ function plan(value: unknown): value is ClaimPlan {
       && typeof output.message.id === 'string' && typeof output.message.B_ === 'string'
       && typeof output.factor === 'string' && /^\d+$/.test(output.factor)
       && Array.isArray(output.secret) && output.secret.length > 0 && output.secret.every(byte => natural(byte) && byte < 256));
+}
+function preparation(value: unknown): value is PendingPreparation {
+  return object(value) && typeof value.mint === 'string' && Array.isArray(value.inputs)
+    && value.inputs.length > 0 && value.inputs.every(proof) && plan(value.plan)
+    && natural(value.chunkSats) && value.chunkSats > 0 && natural(value.groupSize) && value.groupSize > 0
+    && natural(value.chunks) && value.chunks > 0 && value.groupSize * value.chunks <= value.plan.outputs.length;
 }
 function receipt(value: unknown): value is Receipt {
   return object(value) && typeof value.token === 'string' && (
@@ -62,8 +77,10 @@ export function readWalletJournal(): WalletJournal {
   catch { throw new Error('Invalid wallet journal JSON. Stored funds have not been overwritten.'); }
   if (Array.isArray(value) && value.every(proof)) return { version: 1, proofs: value, receipts: {}, outgoing: {} };
   if (object(value) && value.version === 1 && Array.isArray(value.proofs) && value.proofs.every(proof)
-    && receipts(value.receipts) && outgoingPayments(value.outgoing)) {
-    return { version: 1, proofs: value.proofs, receipts: value.receipts, outgoing: value.outgoing };
+    && receipts(value.receipts) && outgoingPayments(value.outgoing)
+    && (value.preparation === undefined || preparation(value.preparation))) {
+    return { version: 1, proofs: value.proofs, receipts: value.receipts, outgoing: value.outgoing,
+      ...(value.preparation ? { preparation: value.preparation } : {}) };
   }
   throw new Error('Invalid wallet journal. Payments are disabled; stored funds have not been overwritten.');
 }

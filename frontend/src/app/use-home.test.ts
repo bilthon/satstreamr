@@ -7,6 +7,7 @@ const { unsubscribe, subscribe } = vi.hoisted(() => {
   return { unsubscribe, subscribe: vi.fn(() => unsubscribe) };
 });
 vi.mock('../payments/cashu-home-wallet.js', () => ({ cashuHomeWallet: {
+  recoverPreparation: vi.fn(),
   snapshot: () => ({ balance: 0, cashu: { denominations: [], proofCount: 0 } }),
   subscribe,
 } }));

@@ -4,12 +4,13 @@ import * as store from '../lib/wallet-store.js';
 import * as cashu from '../lib/cashu-wallet.js';
 import * as deposit from '../lib/deposit.js';
 
+vi.mock('../lib/payment-journal.js', () => ({ readWalletJournal: () => ({}) }));
 vi.mock('../lib/wallet-store.js', () => ({
   getBalance: vi.fn(), getProofs: vi.fn(), onBalanceChange: vi.fn(),
   spendProofs: vi.fn(), addProofs: vi.fn(),
 }));
 vi.mock('../lib/cashu-wallet.js', () => ({
-  getMeltQuote: vi.fn(), meltTokens: vi.fn(), estimateMaxWithdrawable: vi.fn(),
+  recoverPreparation: vi.fn(), getMeltQuote: vi.fn(), meltTokens: vi.fn(), estimateMaxWithdrawable: vi.fn(),
 }));
 vi.mock('../lib/deposit.js', () => ({
   requestMintQuote: vi.fn(), checkMintQuote: vi.fn(), mintProofsFromQuote: vi.fn(),

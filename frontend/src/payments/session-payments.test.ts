@@ -5,14 +5,17 @@ import { getMintUrl } from '../lib/config.js';
 import { readWalletJournal } from '../lib/payment-journal.js';
 import type { DataChannelMessage } from '../types/data-channel.js';
 
-const sdk = vi.hoisted(() => ({ decode: vi.fn(), swap: vi.fn(), states: vi.fn(), claim: vi.fn(), restore: vi.fn() }));
+const sdk = vi.hoisted(() => ({ decode: vi.fn(), states: vi.fn(), claim: vi.fn(), restore: vi.fn() }));
 vi.mock('@cashu/cashu-ts', () => ({
   getDecodedToken: sdk.decode,
   getEncodedToken: vi.fn(() => 'encoded'),
   CashuMint: class { swap = sdk.claim; restore = sdk.restore; },
   OutputData: class {
     constructor(public blindedMessage: { amount: number; id: string; B_: string }, public blindingFactor: bigint, public secret: Uint8Array) {}
-    toProof(signature: { amount: number }) { return proof(signature.amount); }
+    toProof(signature: { amount: number }) { return { ...proof(signature.amount), secret: this.blindedMessage.B_ }; }
+    static createSingleRandomData(amount: number) {
+      return new this({ amount, id: 'key', B_: crypto.randomUUID() }, 1n, new Uint8Array([amount]));
+    }
     static createRandomData(amount: number) {
       return [new this({ amount, id: 'key', B_: `blinded-${amount}` }, 1n, new Uint8Array([amount]))];
     }
@@ -26,7 +29,6 @@ vi.mock('@cashu/cashu-ts', () => ({
       keys: Object.fromEntries([1, 2, 4, 8, 16, 32, 64].map((amount) => [amount, 'pub'])),
     });
     getFeesForProofs = () => 1;
-    swap = sdk.swap;
     checkProofsStates = sdk.states;
   },
 }));
@@ -44,7 +46,6 @@ beforeEach(() => {
   sdk.claim.mockReset().mockResolvedValue({ signatures: [{ amount: 9, id: 'key', C_: 'signature' }] });
   sdk.restore.mockReset().mockResolvedValue({ outputs: [], signatures: [] });
   sdk.states.mockReset().mockResolvedValue([{ state: 'UNSPENT' }]);
-  sdk.swap.mockReset().mockResolvedValue({ keep: [], send: [proof(9)] });
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -66,7 +67,7 @@ describe('session sender', () => {
     vi.useFakeTimers();
     const sender = createCashuSender();
     setProofs([proof(11)]);
-    sdk.swap.mockResolvedValue({ keep: [], send: [proof(8), proof(2)] });
+    sdk.claim.mockResolvedValue({ signatures: [8, 2].map(amount => ({ amount, id: 'key' })) });
     await sender.prepare(10);
     const first = sender.createSession({ sendMessage: vi.fn(), onMessage: () => {} }, { sessionId: 'session', intervalSecs: 1, chunkSats: 10 });
     first.start();
@@ -83,37 +84,27 @@ describe('session sender', () => {
     incoming({ type: 'payment_ack', chunkId: 0 });
     expect(Object.values(readWalletJournal().outgoing)[0]).toEqual({ chunkId: 1, totalSatsPaid: 10, pending: null });
     expect(getBalance()).toBe(0);
-    expect(sdk.swap).toHaveBeenCalledTimes(1);
+    expect(sdk.claim).toHaveBeenCalledTimes(1);
     second.stop();
   });
-  it('validates mint without preparing and rolls back a failed preparation', async () => {
+  it('validates mint before preparing and reserves inputs after an ambiguous swap', async () => {
     const sender = createCashuSender();
     expect(() => validateCashuSessionMint('https://other.example')).toThrow('Mint mismatch');
-    expect(sdk.swap).not.toHaveBeenCalled();
+    expect(sdk.claim).not.toHaveBeenCalled();
     validateCashuSessionMint(getMintUrl());
     setProofs([proof(21)]);
-    sdk.swap.mockRejectedValue(new Error('offline'));
-    await expect(sender.prepare(10)).rejects.toThrow('offline');
-    expect(sender.getBalance()).toBe(21);
+    sdk.claim.mockRejectedValue(new Error('offline'));
+    await expect(sender.prepare(10)).rejects.toThrow('Wallet preparation pending');
+    expect(sender.getBalance()).toBe(0);
   });
 
   it('prepares exact chunks and reports nominal paid amounts after ACK', async () => {
     vi.useFakeTimers();
     const sender = createCashuSender();
     setProofs([proof(21)]);
-    sdk.swap.mockResolvedValue({
-      keep: [],
-      send: [
-        { ...proof(8), secret: 'g1a' },
-        { ...proof(2), secret: 'g1b' },
-        { ...proof(8), secret: 'g2a' },
-        { ...proof(2), secret: 'g2b' },
-      ],
-    });
+    sdk.claim.mockResolvedValue({ signatures: [8, 2, 8, 2].map(amount => ({ amount, id: 'key' })) });
     expect(await sender.prepare(10)).toBe(2);
-    expect(sdk.swap).toHaveBeenCalledWith(20, [proof(21)], {
-      outputAmounts: { sendAmounts: [8, 2, 8, 2] },
-    });
+    expect(sdk.claim).toHaveBeenCalledOnce();
     let incoming: (message: DataChannelMessage) => void = () => {};
     const sent = vi.fn();
     const paid = vi.fn();
