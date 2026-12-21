@@ -23,6 +23,8 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
 
   const state = reactive({
     wallet: wallet.snapshot(),
+    checkingWithdrawal: false,
+    withdrawalNotice: '',
     depositRecovery: 'idle' as 'idle' | 'checking' | 'pending',
     preparationRecovery: 'idle' as 'idle' | 'checking' | 'pending',
     mintUrl,
@@ -414,6 +416,7 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
 
     const generation = ++withdrawalGeneration;
     const current = (): boolean => alive && generation === withdrawalGeneration;
+    state.withdrawalNotice = '';
     state.withdrawBusy = true;
 
     try {
@@ -621,6 +624,7 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
     });
     state.wallet = wallet.snapshot();
     if (state.wallet.pendingDeposits) void retryDeposits();
+    if (state.wallet.pendingWithdrawal) void checkWithdrawal();
 
     // An invite link lands straight on the terms; a bad one shows the error.
     if (state.activeInvite) {
@@ -644,6 +648,17 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
       clearTimeout(timer);
     }
   });
+
+  async function checkWithdrawal(): Promise<void> {
+    if (state.checkingWithdrawal || state.withdrawBusy) return;
+    state.checkingWithdrawal = true;
+    try {
+      const result = await wallet.recoverWithdrawal();
+      state.withdrawalNotice = result.paid ? `Payment sent. ${result.changeSats} sats change returned.` : 'Invoice unpaid. Reserved funds returned.';
+    } catch {
+      state.withdrawalNotice = 'Still pending. Check again later.';
+    } finally { state.checkingWithdrawal = false; }
+  }
 
   async function retryDeposits(): Promise<void> {
     if (state.depositRecovery === 'checking') return;
@@ -671,6 +686,7 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
     state,
     retryPreparation,
     retryDeposits,
+    checkWithdrawal,
     terms,
     affordability,
     visibleHistory,

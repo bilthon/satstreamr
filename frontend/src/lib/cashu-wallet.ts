@@ -20,9 +20,11 @@ import { CashuMint, CashuWallet } from '@cashu/cashu-ts';
 import type { Proof, MintKeys } from '../types/cashu.js';
 import { getMintUrl } from './config.js';
 import { clearChunkPlan, getChunkPlan, getProofs, setChunkPlan } from './wallet-store.js';
-import { readWalletJournal } from './payment-journal.js';
+import { readWalletJournal, type WithdrawalQuote } from './payment-journal.js';
 import { reservePreparation, settlePreparation } from './wallet-preparation.js';
 import { mintRequest } from './mint-outputs.js';
+
+export const WITHDRAWAL_PENDING = 'Withdrawal pending. Do not pay again. Check the withdrawal in the app.';
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -203,52 +205,30 @@ export async function preSplitProofs(
 /**
  * Fetches a melt quote from the mint for a BOLT11 invoice.
  *
- * Uses the cashu-ts wallet.createMeltQuote() which returns a full
- * MeltQuoteResponse needed by meltTokens().
- *
  * @param invoice  BOLT11 Lightning invoice string.
  * @returns Quote object containing `quote` ID, `amount`, and `fee_reserve`.
  */
 export async function getMeltQuote(
   invoice: string,
   proofs?: Proof[]
-): Promise<{ quote: string; amount: number; fee_reserve: number; inputFee: number }> {
-  const { wallet } = await buildWallet();
-  const meltQuote = await wallet.createMeltQuote(invoice);
+): Promise<WithdrawalQuote> {
+  if (readWalletJournal().withdrawal) throw new Error(WITHDRAWAL_PENDING);
+  const mint = getMintUrl();
+  const { wallet } = await mintRequest(buildWallet());
+  const meltQuote = await mintRequest(wallet.createMeltQuote(invoice));
+  if (!meltQuote.quote || meltQuote.state !== 'UNPAID' || meltQuote.unit !== 'sat' || meltQuote.request !== invoice
+    || !Number.isSafeInteger(meltQuote.amount) || meltQuote.amount <= 0
+    || !Number.isSafeInteger(meltQuote.fee_reserve) || meltQuote.fee_reserve < 0
+    || !Number.isSafeInteger(meltQuote.expiry) || meltQuote.expiry < 0) throw new Error('Invalid withdrawal quote');
   const feeProofs = proofs ?? getProofs();
   const inputFee = wallet.getFeesForProofs(feeProofs);
   return {
+    mint, expiry: meltQuote.expiry,
     quote: meltQuote.quote,
     amount: meltQuote.amount,
     fee_reserve: meltQuote.fee_reserve,
     inputFee,
   };
-}
-
-/**
- * Melts Cashu proofs to pay a BOLT11 Lightning invoice (NUT-05).
- *
- * Uses wallet.meltProofs() which sends NUT-08 blank outputs so the mint
- * can return change for any unused fee reserve.
- *
- * @param invoice   BOLT11 invoice to pay (used to re-create the melt quote).
- * @param _quoteId  Unused — kept for API compatibility. The quote is re-fetched.
- * @param proofs    Proofs to use as inputs for the payment.
- * @returns `{ paid, payment_preimage, change }` on success.
- */
-export async function meltTokens(
-  invoice: string,
-  _quoteId: string,
-  proofs: Proof[]
-): Promise<{ paid: boolean; payment_preimage: string | null; change: Proof[] }> {
-  const { wallet } = await buildWallet();
-  const meltQuote = await wallet.createMeltQuote(invoice);
-  const result = await wallet.meltProofs(meltQuote, proofs);
-
-  const paid = result.quote.state === 'PAID';
-  const preimage = (result.quote as Record<string, unknown>)['payment_preimage'] as string | null ?? null;
-
-  return { paid, payment_preimage: preimage, change: result.change };
 }
 
 // ---------------------------------------------------------------------------

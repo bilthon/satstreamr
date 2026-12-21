@@ -1,6 +1,7 @@
 import { getDecodedToken, getEncodedToken } from '@cashu/cashu-ts';
-import { buildWallet, getMeltQuote, meltSpendLimit, meltTokens, preSplitProofs } from '../lib/cashu-wallet.js';
-import { getBalance, getProofs, getChunkPlan, onBalanceChange, setProofs, updateWallet } from '../lib/wallet-store.js';
+import { buildWallet, getMeltQuote, meltSpendLimit, preSplitProofs, WITHDRAWAL_PENDING } from '../lib/cashu-wallet.js';
+import { getBalance, getProofs, getChunkPlan, onBalanceChange, updateWallet } from '../lib/wallet-store.js';
+import { payWithdrawal } from '../lib/withdrawal.js';
 import { getMintUrl } from '../lib/config.js';
 import { PaymentScheduler } from '../lib/payment-scheduler.js';
 import type { ReceiptCallbacks, SessionReceiver, SessionSender, SessionWallet } from './session-payments.js';
@@ -71,7 +72,9 @@ export function createCashuWallet(): SessionWallet {
           return meltSpendLimit(balance, wallet.getFeesForProofs(proofs));
         },
         async quote(invoice) {
-          const quote = await getMeltQuote(invoice, proofs);
+          const quote = await getMeltQuote(invoice, proofs).catch(error => {
+            throw new Error(error instanceof Error && error.message === WITHDRAWAL_PENDING ? WITHDRAWAL_PENDING : 'Failed to get withdrawal quote.');
+          });
           const totalNeeded = quote.amount + quote.fee_reserve + quote.inputFee;
           const proofTotal = proofs.reduce((sum, proof) => sum + proof.amount, 0);
           if (proofTotal < totalNeeded) {
@@ -83,18 +86,7 @@ export function createCashuWallet(): SessionWallet {
             amount: quote.amount,
             feeReserve: quote.fee_reserve,
             inputFee: quote.inputFee,
-            async pay() {
-              const result = await meltTokens(invoice, quote.quote, proofs);
-              const changeSats = result.paid
-                ? result.change.reduce((sum, proof) => sum + proof.amount, 0)
-                : 0;
-              if (result.paid) {
-                const spent = new Set(proofs.map(proof => proof.secret));
-                const kept = getProofs().filter(proof => !spent.has(proof.secret));
-                setProofs([...kept, ...result.change]);
-              }
-              return { paid: result.paid, changeSats };
-            },
+            pay: () => payWithdrawal(quote, proofs),
           };
         },
       };
