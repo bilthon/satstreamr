@@ -3,6 +3,8 @@ import { test, expect } from '../support/fixtures';
 import { fundViewer, startStream, joinStream } from '../support/session';
 import { evidence } from '../support/evidence';
 
+test.use({ trace: 'off' });
+
 declare global {
   interface Window {
     recoverySockets: WebSocket[];
@@ -128,6 +130,34 @@ test('sustained WebRTC failure stops at 30 seconds and Retry settles the saved p
   await expect(viewer.locator('#summary-sats')).toHaveText('2');
   await expect(tutor.getByRole('dialog', { name: 'Session ended' })).toBeVisible();
   await expect(tutor.locator('#connection-failed-overlay')).toHaveCount(0);
+});
+
+test.describe('abandoned payment', () => {
+  test('a lost ACK can be checked even after membership expires', async ({ tutor, viewer }) => {
+    test.setTimeout(110_000);
+    const fault = { signaling: false, negotiation: false };
+    await instrument(tutor, fault);
+    await instrument(viewer, fault);
+    await fundViewer(viewer, 1000);
+    await joinStream(viewer, await startStream(tutor));
+    await tutor.evaluate(() => { window.dropRecoveryAck = true; });
+    await expect.poll(() => tutor.evaluate(() => window.recoveryAckAttempts), { timeout: 20_000 }).toBeGreaterThan(0);
+    fault.signaling = true;
+    await closeSockets(viewer);
+    await closeSockets(tutor);
+    await expect(viewer.locator('#connection-failed-overlay')).toBeVisible({ timeout: 40_000 });
+    await viewer.waitForTimeout(5_000);
+    fault.signaling = false;
+    await viewer.locator('#retry-connection-btn').click();
+    await expect(viewer.locator('#connection-failed-overlay')).toContainText('membership has expired');
+    await viewer.locator('#leave-failed-connection-btn').click();
+    await viewer.getByRole('button', { name: 'Check streaming payments' }).click();
+    await expect(viewer.locator('#stream-payments')).toContainText('Spent at the mint');
+    await expect(viewer.locator('#bar-balance')).toHaveText('997 S');
+    await tutor.locator('#leave-failed-connection-btn').click();
+    await expect(tutor.locator('#bar-balance')).toHaveText('1 S');
+    await expect(tutor.locator('#stream-payments')).toHaveCount(0);
+  });
 });
 
 test('a sustained signaling outage stops retrying and reports expired membership on manual retry', async ({ tutor, viewer }) => {

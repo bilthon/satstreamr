@@ -10,6 +10,8 @@ vi.mock('../payments/cashu-home-wallet.js', () => ({ cashuHomeWallet: {
   recoverPreparation: vi.fn(),
   recoverDeposits: vi.fn(),
   recoverWithdrawal: vi.fn(),
+  listStreamPayments: () => [],
+  checkStreamPayments: vi.fn(),
   snapshot: () => ({ balance: 0, cashu: { denominations: [], proofCount: 0 } }),
   subscribe,
 } }));

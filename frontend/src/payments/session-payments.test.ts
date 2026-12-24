@@ -1,8 +1,9 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createCashuReceiver, createCashuSender, validateCashuSessionMint } from './cashu-session-payments.js';
-import { getBalance, onBalanceChange, setProofs } from '../lib/wallet-store.js';
+import { checkStreamPayments, listStreamPayments } from './stream-reconciliation.js';
+import { getBalance, onBalanceChange, setProofs, updateWallet } from '../lib/wallet-store.js';
 import { getMintUrl } from '../lib/config.js';
-import { readWalletJournal } from '../lib/payment-journal.js';
+import { paymentKey, readWalletJournal } from '../lib/payment-journal.js';
 import type { DataChannelMessage } from '../types/data-channel.js';
 
 vi.mock('../lib/wallet-ownership.js', () => ({ requireWalletOwner: vi.fn() }));
@@ -63,6 +64,98 @@ function setup() {
   receiver.reset('session');
   return { receiver, events, sent, received: () => received };
 }
+
+describe('wallet reconciliation without a room', () => {
+  const sent = () => paymentKey(getMintUrl(), 'a1b2c3');
+  function reserve() {
+    updateWallet(journal => {
+      journal.outgoing[sent()] = { chunkId: 4, totalSatsPaid: 40, pending: { token: 'private-payment', amount: 10 } };
+    });
+  }
+
+  it.each([
+    { states: ['UNSPENT'], status: 'unspent' }, { states: ['PENDING'], status: 'unresolved' },
+    { states: [], status: 'unresolved' }, { states: ['SPENT', 'UNSPENT'], status: 'unresolved' },
+  ])('keeps $states reserved without minting or refunding', async ({ states, status }) => {
+    reserve();
+    if (states.length === 2) sdk.decode.mockReturnValue({ mint: getMintUrl(), proofs: [proof(8), proof(2)] });
+    sdk.states.mockResolvedValue(states.map(state => ({ state })));
+    const before = readWalletJournal();
+    expect(await checkStreamPayments()).toEqual([{ session: 'a1b2c3', direction: 'Outgoing', chunkId: 4, amount: 10, status }]);
+    expect(readWalletJournal()).toEqual(before);
+    expect(getBalance()).toBe(0);
+    expect(sdk.claim).not.toHaveBeenCalled();
+  });
+
+  it('records spent evidence once without manufacturing an ACK or changing totals', async () => {
+    reserve();
+    sdk.states.mockResolvedValue([{ state: 'SPENT' }]);
+    await Promise.all([checkStreamPayments(), checkStreamPayments()]);
+    expect(await checkStreamPayments()).toEqual(listStreamPayments());
+    expect(listStreamPayments()[0]?.status).toBe('spent');
+    expect(sdk.states).toHaveBeenCalledOnce();
+    expect(readWalletJournal().outgoing[sent()]).toEqual({ chunkId: 4, totalSatsPaid: 40,
+      pending: { token: 'private-payment', amount: 10, spent: true } });
+    expect(getBalance()).toBe(0);
+    const sendMessage = vi.fn();
+    let receive: (message: DataChannelMessage) => void = () => {};
+    const loop = createCashuSender().createSession({ sendMessage, onMessage: handler => { receive = handler; } },
+      { sessionId: 'a1b2c3', chunkSats: 10, intervalSecs: 10, canPay: () => false });
+    loop.start();
+    expect(sendMessage).toHaveBeenCalledWith({ type: 'token_payment', chunkId: 4, encodedToken: 'private-payment' });
+    receive({ type: 'payment_ack', chunkId: 4 });
+    loop.stop();
+    expect(listStreamPayments()).toEqual([]);
+    expect(readWalletJournal().outgoing[sent()]).toEqual({ chunkId: 5, totalSatsPaid: 50, pending: null });
+  });
+
+  it('isolates a failed outgoing check from a recoverable incoming claim', async () => {
+    reserve();
+    updateWallet(journal => {
+      journal.receipts[paymentKey(getMintUrl(), 'd4e5f6', 2)] = { kind: 'pending', token: 'incoming', plan: null };
+    });
+    sdk.states.mockRejectedValueOnce(new Error('offline'));
+    expect((await checkStreamPayments()).map(item => item.status)).toEqual(['unresolved', 'credited']);
+    expect(getBalance()).toBe(9);
+    expect(listStreamPayments()).toHaveLength(1);
+    expect(sdk.claim).toHaveBeenCalledOnce();
+  });
+
+  it('handles malformed and foreign records without exposing secrets or contacting another mint', async () => {
+    updateWallet(journal => {
+      for (const key of ['private-key', paymentKey('https://other.example', 'a1b2c3', 0)]) {
+        journal.receipts[key] = { token: 'private-token', kind: 'pending', plan: null };
+      }
+    });
+    const rows = await checkStreamPayments();
+    expect(rows.map(row => row.status)).toEqual(['unresolved', 'otherMint']);
+    expect(JSON.stringify(rows)).not.toContain('private');
+    expect(sdk.states).not.toHaveBeenCalled();
+    expect(sdk.claim).not.toHaveBeenCalled();
+  });
+
+  it('recovers saved outputs once despite simultaneous checks, a failed write and later spending', async () => {
+    sdk.claim.mockRejectedValueOnce(new Error('lost response'));
+    await setup().receiver.receive(0, 'private-token');
+    const pending = Object.values(readWalletJournal().receipts)[0];
+    if (pending?.kind !== 'pending' || !pending.plan) throw new Error('Missing recovery plan');
+    sdk.restore.mockResolvedValue({ outputs: pending.plan.outputs.map(o => o.message), signatures: [{ amount: 9, id: 'key' }] });
+    vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('private-error'); });
+    const failed = await checkStreamPayments();
+    expect(failed[0]?.status).toBe('unresolved');
+    expect(JSON.stringify(failed)).not.toContain('private');
+    expect(getBalance()).toBe(0);
+    const [result] = await Promise.all([checkStreamPayments(), checkStreamPayments()]);
+    expect(result[0]).toMatchObject({ direction: 'Incoming', amount: 9, status: 'credited' });
+    expect(getBalance()).toBe(9);
+    setProofs([]);
+    expect(await checkStreamPayments()).toEqual([]);
+    await setup().receiver.receive(0, 'private-token');
+    expect(getBalance()).toBe(0);
+    expect(sdk.claim).toHaveBeenCalledOnce();
+    expect(sdk.restore).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('session sender', () => {
   it('resumes the pending token after recreation even with zero balance and no video', async () => {

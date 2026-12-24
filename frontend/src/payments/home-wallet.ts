@@ -22,7 +22,17 @@ export interface WalletStatus {
   variant: 'info' | 'success' | 'error' | 'warning';
 }
 
+export interface StreamPayment {
+  session: string;
+  chunkId: number;
+  direction: 'Incoming' | 'Outgoing';
+  amount: number | null;
+  status: 'pending' | 'unspent' | 'spent' | 'unresolved' | 'credited' | 'otherMint';
+}
+
 export interface HomeWallet {
+  listStreamPayments(): StreamPayment[];
+  checkStreamPayments(): Promise<StreamPayment[]>;
   snapshot(): HomeWalletSnapshot;
   recoverPreparation(): Promise<void>;
   recoverDeposits(): Promise<void>;

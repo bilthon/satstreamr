@@ -12,7 +12,7 @@ export type Receipt =
 export interface OutgoingPayment {
   chunkId: number;
   totalSatsPaid: number;
-  pending: { token: string; amount: number } | null;
+  pending: { token: string; amount: number; spent?: true } | null;
 }
 export interface PendingPreparation {
   mint: string;
@@ -92,7 +92,8 @@ function receipt(value: unknown): value is Receipt {
 }
 function outgoing(value: unknown): value is OutgoingPayment {
   return object(value) && natural(value.chunkId) && natural(value.totalSatsPaid) && (value.pending === null
-    || (object(value.pending) && typeof value.pending.token === 'string' && natural(value.pending.amount) && value.pending.amount > 0));
+    || (object(value.pending) && typeof value.pending.token === 'string' && natural(value.pending.amount) && value.pending.amount > 0
+      && (value.pending.spent === undefined || value.pending.spent === true)));
 }
 
 function receipts(value: unknown): value is Record<string, Receipt> {

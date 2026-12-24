@@ -22,7 +22,7 @@ The deadline starts at local fault detection, not at the physical network interr
 
 **Retry connection** navigates to a fresh room instance. The old instance is disposed, and the wallet journal retains payment progress. Existing camera and screen recovery rules still apply. A pending token can settle before video returns, but a new debit requires a working connection and video.
 
-**Back to app** clears the saved room membership and returns to `/app`. It does not clear the wallet journal or refund an unresolved payment. Reconciliation of abandoned payments still has the limits described in [Streaming payment recovery](payment-recovery.md).
+**Back to app** clears the saved room membership and returns to `/app`. It does not clear the wallet journal or refund an unresolved payment. Use [Check streaming payments](payment-recovery.md#after-a-session-ends) to reconcile saved payments without rejoining.
 
 The signaling server currently keeps disconnected membership for 30 seconds. This frontend change does not extend that server policy. A manual retry can therefore receive `SESSION_NOT_FOUND`, `PEER_NOT_FOUND`, or `REJOIN_UNAUTHORIZED`. The room then explains that membership could not be restored and offers only **Back to app**. It does not silently create a new stream.
 
