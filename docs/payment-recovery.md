@@ -37,6 +37,21 @@ The receiver shares concurrent attempts for the same chunk and token. A credited
 
 On retry, the receiver asks `/v1/restore` for those exact outputs. Complete matching signatures recover the proofs. If no signatures are available, every input must be unspent before another swap uses the same outputs. Partial restoration, pending inputs, spent inputs without recoverable outputs, and storage failures leave the payment unresolved. None of these cases refunds the viewer or creates a replacement payment.
 
+## After a session ends
+
+Open `/app` with the original wallet and select **Check streaming payments**. This is a manual check. It does not join the room, require signaling, send another payment, or change session statistics. The card identifies each transfer by public session code, payment number and direction. The incoming amount is nominal before the check and net of mint fees when credited.
+
+| Result | What happens |
+| --- | --- |
+| Incoming, credited | The wallet restores the saved outputs or completes the original claim if every input is unspent. One journal write credits the proofs and marks the receipt credited. The card drops this item on the next check or reload. |
+| Outgoing, spent | The mint reports every proof spent. This does not identify the recipient. The wallet keeps the original token for a possible rejoin and records the result without faking an ACK or advancing counters. |
+| Outgoing, unspent | The streamer might already hold the token. It remains reserved. Check again later; do not send another payment. |
+| Not confirmed | Missing, mixed, pending or unavailable evidence does not authorize a refund. Keep the wallet data and retry. A record for another mint requires the original configuration. |
+
+Only the tab holding the wallet lock can reconcile. Repeated clicks share one check. Unresolved records have no expiry or automatic deletion. Credited receipts remain as duplicate protection even after the resulting proofs are spent. There is no recovery-data export or import. Never send the raw journal to support or restore an older copy over a live wallet. Share only the displayed direction, amount, status and payment number if needed.
+
+`e2e/tests/stream-reconciliation.spec.ts` interrupts a swap before and after mint commitment, then leaves and reloads both wallets. `connection-recovery.spec.ts` drops an ACK and expires membership before the viewer checks the payment.
+
 ## Wallet preparation
 
 Before the first `/v1/swap` request, the wallet reserves the selected inputs and saves the exact blinded outputs for the payment groups and change in the same journal write. If that write fails, the wallet does not submit a swap. A network failure or an unsuccessful local credit leaves the inputs reserved, not spendable.
@@ -90,7 +105,6 @@ Confirmation of that chunk clears the deadline and enables media again, unless t
 - Ownership applies only to cooperating pages sharing the same origin and browser storage partition. Different profiles and devices have independent wallets.
 - Recovery requires the same browser storage and a mint that supports restoration. Clearing storage destroys the saved secrets. Payments sent before this journal existed have no recovery records. Old frontend versions cannot read the new journal format.
 - Confirmed receipts remain stored to prevent old retries from crediting spent funds again. Retention and export controls are not implemented. A storage quota failure pauses settlement without discarding its existing recovery data.
-- An ended session does not yet have a wallet UI for reconciling abandoned pending payments. Their records remain stored.
 - The receiver still supports one viewer per session. Multiple viewers require a participant identifier in the receipt key.
 
 ## Verification

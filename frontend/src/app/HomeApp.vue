@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useTemplateRef, watchEffect } from 'vue';
 import type { HomeWallet } from '../payments/home-wallet.js';
+import StreamPayments from './StreamPayments.vue';
 import { useHome } from './use-home.js';
 import { amountForMinutes, minutesCovered, perMinute, perHour, formatSats } from '../lib/stream-terms.js';
 
@@ -91,6 +92,7 @@ watchEffect(() => {
       <p role="status">{{ h.depositRecovery === 'checking' ? 'Checking with the mint…' : 'Unpaid invoices and deposits awaiting confirmation appear here. If you already paid, do not pay again.' }}</p>
       <button type="button" class="btn btn-primary" :disabled="h.depositRecovery === 'checking'" @click="retryDeposits">Check deposits</button>
     </section>
+    <StreamPayments :wallet="props.wallet" />
     <section v-if="h.wallet.reservedPreparationSats" id="pending-preparation" class="card orange stack gap-10">
       <h2>Wallet preparation pending</h2>
       <p>{{ formatSats(h.wallet.reservedPreparationSats) }} sats are reserved and excluded from your balance until the mint confirms the swap.</p>

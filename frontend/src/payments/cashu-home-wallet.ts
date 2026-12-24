@@ -4,6 +4,7 @@ import { estimateMaxWithdrawable, getMeltQuote, WITHDRAWAL_PENDING, recoverPrepa
 import { getMintUrl } from '../lib/config.js';
 import { requestMintQuote, checkMintQuote, mintProofsFromQuote, recoverDeposits, DEPOSIT_PENDING } from '../lib/deposit.js';
 import type { HomeWallet, HomeWalletSnapshot, WalletStatus } from './home-wallet.js';
+import { listStreamPayments, checkStreamPayments } from './stream-reconciliation.js';
 import { payWithdrawal, recoverWithdrawal } from '../lib/withdrawal.js';
 
 function snapshot(): HomeWalletSnapshot {
@@ -53,6 +54,8 @@ function waitForPayment(quote: string): Promise<'paid' | 'expired'> {
 
 export const cashuHomeWallet: HomeWallet = {
   snapshot,
+  listStreamPayments,
+  checkStreamPayments,
   recoverPreparation,
   recoverWithdrawal,
   recoverDeposits,
