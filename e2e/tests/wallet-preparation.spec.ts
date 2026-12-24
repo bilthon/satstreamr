@@ -1,8 +1,59 @@
+import type { Page } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
 import { fundViewer, joinStream, startStream } from '../support/session';
 import { evidence } from '../support/evidence';
 
 test.use({ trace: 'off' });
+
+// The session UI uses the full balance. Exercise smaller budgets on its loaded wallet modules.
+function prepare(viewer: Page, budget: number) {
+  return viewer.evaluate(async budget => {
+    const load = (name: string) => import(performance.getEntriesByType('resource')
+      .find(entry => entry.name.includes(`/lib/${name}.ts`))!.name);
+    const { preSplitProofs } = await load('cashu-wallet');
+    const { getBalance, getChunkPlan } = await load('wallet-store');
+    const payments = await preSplitProofs(2, budget);
+    const groups: { amount: number }[][] = getChunkPlan().groups;
+    const prepared = groups.flat().reduce((sum, p) => sum + p.amount, 0);
+    return { budget, payments, groups: groups.length, prepared, balance: getBalance(), loose: getBalance() - prepared };
+  }, budget);
+}
+
+function countSwaps(viewer: Page) {
+  let swaps = 0;
+  viewer.on('request', request => {
+    if (request.method() === 'POST' && request.url().endsWith('/v1/swap')) swaps++;
+  });
+  return () => swaps;
+}
+
+test('preparation respects a partial budget including fees and cached groups after reload', async ({ viewer }) => {
+  await fundViewer(viewer, 100);
+  const swaps = countSwaps(viewer);
+  const first = await prepare(viewer, 10);
+  await viewer.reload();
+  await expect(viewer.locator('#bar-balance')).toHaveText('99 S');
+  const reduced = await prepare(viewer, 4);
+  const reused = await prepare(viewer, 8);
+  const report = { initialBalance: 100, rate: 2, swaps: swaps(), first, reduced, reused };
+  await evidence('87-budget').text('regtest.json', JSON.stringify(report, null, 2));
+  expect(first).toEqual({ budget: 10, payments: 4, groups: 4, prepared: 8, balance: 99, loose: 91 });
+  expect(reduced).toEqual({ budget: 4, payments: 2, groups: 2, prepared: 4, balance: 99, loose: 95 });
+  expect(reused).toEqual({ budget: 8, payments: 4, groups: 4, prepared: 8, balance: 99, loose: 91 });
+  expect(swaps()).toBe(1);
+});
+
+test('preparation deducts fees from the remaining budget across swaps', async ({ viewer }) => {
+  await fundViewer(viewer, 2048);
+  const swaps = countSwaps(viewer);
+  const result = await prepare(viewer, 1811);
+  const report = { initialBalance: 2048, rate: 2, swaps: swaps(), ...result };
+  await evidence('87-budget').text('regtest-batches.json', JSON.stringify(report, null, 2));
+  expect(result).toEqual({ budget: 1811, payments: 904, groups: 904, prepared: 1808, balance: 2046, loose: 238 });
+  expect(swaps()).toBe(2);
+  await viewer.reload();
+  await expect(viewer.locator('#bar-balance')).toHaveText('2,046 S');
+});
 
 for (const failure of ['before submission', 'lost response', 'local write'] as const) {
   test(`wallet preparation survives reload: ${failure}`, async ({ viewer, tutor }) => {

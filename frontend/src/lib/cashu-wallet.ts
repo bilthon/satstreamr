@@ -19,7 +19,7 @@
 import { CashuMint, CashuWallet } from '@cashu/cashu-ts';
 import type { Proof, MintKeys } from '../types/cashu.js';
 import { getMintUrl } from './config.js';
-import { clearChunkPlan, getChunkPlan, getProofs, setChunkPlan } from './wallet-store.js';
+import { getChunkPlan, getProofs, setChunkPlan } from './wallet-store.js';
 import { readWalletJournal, type WithdrawalQuote } from './payment-journal.js';
 import { reservePreparation, settlePreparation } from './wallet-preparation.js';
 import { requireWalletOwner } from './wallet-ownership.js';
@@ -98,22 +98,34 @@ export async function recoverPreparation(): Promise<void> {
   await settlePreparation(wallet, pending, true);
 }
 
+interface PreparationBatch {
+  inputs: Proof[];
+  chunks: number;
+  fee: number;
+}
+
 function pickBatch(
   loose: Proof[],
   chunkSats: number,
   maxChunks: number,
+  remaining: number,
   feeOf: (proofs: Proof[]) => number,
-): { inputs: Proof[]; chunks: number } | null {
+): PreparationBatch | null {
   const sorted = [...loose].sort((a, b) => b.amount - a.amount).slice(0, SWAP_PROOF_LIMIT);
   const inputs: Proof[] = [];
-  let best: { inputs: Proof[]; chunks: number } | null = null;
+  let best: PreparationBatch | null = null;
+  let total = 0;
   for (const proof of sorted) {
     inputs.push(proof);
-    const chunks = Math.min(maxChunks, Math.floor((proofSum(inputs) - feeOf(inputs)) / chunkSats));
-    if (chunks < 1) continue;
-    if (best !== null && chunks <= best.chunks) break;
-    best = { inputs: [...inputs], chunks };
-    if (chunks >= maxChunks) break;
+    total += proof.amount;
+    const fee = feeOf(inputs);
+    const limit = Math.min(maxChunks, Math.floor((remaining - fee) / chunkSats));
+    // Adding inputs cannot lower the fee or raise this budget ceiling.
+    if (limit <= (best?.chunks ?? 0)) break;
+    const chunks = Math.min(limit, Math.floor((total - fee) / chunkSats));
+    if (chunks <= (best?.chunks ?? 0)) continue;
+    best = { inputs: [...inputs], chunks, fee };
+    if (chunks === limit) break;
   }
   return best;
 }
@@ -126,31 +138,28 @@ function pickBatch(
  * and stay loose in the wallet. A later tick sends one whole group.
  *
  * @param chunkSats    The amount each payment must sum to.
- * @param totalBudget  The wallet balance available for the session.
+ * @param totalBudget  Cap on ready groups plus new swap fees. Defaults to the balance after recovery.
  * @returns The number of payments ready.
  */
 export async function preSplitProofs(
   chunkSats: number,
-  totalBudget: number
+  totalBudget?: number
 ): Promise<number> {
+  if (!Number.isSafeInteger(chunkSats) || chunkSats <= 0 ||
+    (totalBudget !== undefined && (!Number.isSafeInteger(totalBudget) || totalBudget < 0))) {
+    throw new Error('Invalid preparation amount or budget');
+  }
   await recoverPreparation();
   const { wallet, mintKeys } = await mintRequest(buildWallet());
   const available = getProofs();
+  const balance = proofSum(available);
+  const budget = totalBudget === undefined ? balance : Math.min(totalBudget, balance);
+  const capacity = Math.floor(budget / chunkSats);
   const stored = getChunkPlan();
-  let groups = stored.amount === chunkSats ? stored.groups : [];
-  if (stored.groups.length > 0 && stored.amount !== chunkSats) clearChunkPlan();
-
-  // Fee was already paid for proofs sitting in a group. Only an empty plan
-  // has to clear the fee before the first swap.
-  if (groups.length === 0) {
-    const probeFee = wallet.getFeesForProofs(available);
-    if (totalBudget - probeFee < chunkSats) {
-      throw new Error(
-        `Insufficient balance after fees: ${totalBudget} sats available, ` +
-        `${probeFee} sat fee, need at least ${chunkSats} sats`
-      );
-    }
-  }
+  let groups = stored.amount === chunkSats ? stored.groups.slice(0, capacity) : [];
+  if (stored.groups.length !== groups.length) setChunkPlan(chunkSats, groups);
+  if (!capacity) throw new Error(`Insufficient balance: ${budget} sats available, need at least ${chunkSats} sats`);
+  if (groups.length === capacity) return groups.length;
 
   const denominations = Object.keys(mintKeys.keys).map(Number);
   const parts = decomposeAmount(chunkSats, denominations);
@@ -163,7 +172,7 @@ export async function preSplitProofs(
     const ready: Proof[][] = [];
     const rest: Proof[] = [];
     for (const proof of loose) {
-      if (proof.amount === chunkSats) ready.push([proof]);
+      if (proof.amount === chunkSats && groups.length + ready.length < capacity) ready.push([proof]);
       else rest.push(proof);
     }
     if (ready.length > 0) {
@@ -174,27 +183,26 @@ export async function preSplitProofs(
   }
 
   const maxChunks = Math.max(1, Math.floor(SWAP_PROOF_LIMIT / parts.length));
-  while (loose.length > 0) {
-    const batch = pickBatch(loose, chunkSats, maxChunks, (proofs) => wallet.getFeesForProofs(proofs));
+  let remaining = budget - groups.length * chunkSats;
+  while (remaining >= chunkSats && loose.length > 0) {
+    const batch = pickBatch(loose, chunkSats, maxChunks, remaining, proofs => wallet.getFeesForProofs(proofs));
     if (batch === null) break;
 
     const spent = new Set(batch.inputs.map((proof) => proof.secret));
     loose = loose.filter((proof) => !spent.has(proof.secret));
     const sendAmounts = Array.from({ length: batch.chunks }, () => parts).flat();
-    const change = proofSum(batch.inputs) - wallet.getFeesForProofs(batch.inputs) - batch.chunks * chunkSats;
+    const cost = batch.chunks * chunkSats + batch.fee;
+    const change = proofSum(batch.inputs) - cost;
     const amounts = [...sendAmounts, ...decomposeAmount(change, denominations)];
     const pending = reservePreparation(batch.inputs, amounts, mintKeys, chunkSats, parts.length, batch.chunks);
     const kept = await settlePreparation(wallet, pending, false);
+    remaining -= cost;
     groups = getChunkPlan().groups;
     loose = [...loose, ...kept];
   }
 
   if (groups.length === 0) {
-    const fee = wallet.getFeesForProofs(getProofs());
-    throw new Error(
-      `Insufficient balance after fees: ${totalBudget} sats available, ` +
-      `${fee} sat fee, need at least ${chunkSats} sats`
-    );
+    throw new Error(`Insufficient balance after fees: ${budget} sats available, need at least ${chunkSats} sats plus fees`);
   }
   return groups.length;
 }

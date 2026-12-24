@@ -17,7 +17,7 @@ export function createCashuSender(): SessionSender {
     hasPendingPreparation: () => readWalletJournal().preparation !== undefined,
     hasPendingPayment: sessionId => readWalletJournal().outgoing[paymentKey(mintUrl, sessionId)]?.pending != null,
     onBalanceChange,
-    prepare: amount => preSplitProofs(amount, getBalance()),
+    prepare: amount => preSplitProofs(amount),
     createSession(transport, options) {
       const key = paymentKey(mintUrl, options.sessionId);
       const saved = readWalletJournal().outgoing[key];

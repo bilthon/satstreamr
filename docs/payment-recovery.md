@@ -54,13 +54,17 @@ Only the tab holding the wallet lock can reconcile. Repeated clicks share one ch
 
 ## Wallet preparation
 
+`preSplitProofs(rate, budget)` caps the value of all ready payment groups plus the fees of new swaps in that call. Existing groups and exact proofs count toward the limit without another fee. A larger input can fund a smaller plan: the mint returns the excess as change. Reducing the limit removes surplus groups from the plan, not proofs from the wallet.
+
+For example, with 100 sats, a 10-sat budget, a 2-sat rate and a 1-sat swap fee, four groups hold 8 sats and 91 sats remain outside the plan. The wallet still holds 99 sats. No payment has been sent. The session UI uses the full balance after recovering any interrupted swap. This preparation limit is not a session spending limit.
+
 Before the first `/v1/swap` request, the wallet reserves the selected inputs and saves the exact blinded outputs for the payment groups and change in the same journal write. If that write fails, the wallet does not submit a swap. A network failure or an unsuccessful local credit leaves the inputs reserved, not spendable.
 
 Return to `/app` and select **Recover preparation** to reconcile a pending swap. Starting preparation also checks for an unfinished swap first. The wallet asks the original mint to restore the saved outputs. If the mint returns no signatures and every input is unspent, it can submit the identical swap. Partial results, unknown input states, and an unavailable mint keep the reservation pending.
 
 The wallet credits all outputs and removes the reservation in one write. It then rebuilds the payment groups. The group list is a cache, not a second source of spendable funds. Recovery requires the original browser storage and mint. Do not downgrade the frontend while a preparation is pending. Earlier versions do not preserve this journal field.
 
-`e2e/tests/wallet-preparation.spec.ts` exercises a blocked submission, a lost successful response, and failed local credit. Each test reloads the wallet and checks the final balance and number of completed swaps. The lost-response test also blocks restoration before allowing a successful retry.
+`e2e/tests/wallet-preparation.spec.ts` checks partial budgets, reuse after reload, and fees across two swaps. It also exercises a blocked submission, a lost successful response, and failed local credit. Each test reloads the wallet and checks the final balance and number of completed swaps. The lost-response test also blocks restoration before allowing a successful retry.
 
 ## Lightning deposits
 

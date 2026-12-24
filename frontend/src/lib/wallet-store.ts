@@ -164,11 +164,6 @@ export function setChunkPlan(amount: number, groups: Proof[][]): void {
   localStorage.setItem(CHUNK_KEY, JSON.stringify(plan));
 }
 
-export function clearChunkPlan(): void {
-  requireWalletOwner();
-  localStorage.removeItem(CHUNK_KEY);
-}
-
 /** Removes one prepared group for `amount` and returns its proofs. */
 export function takeChunk(amount: number): Proof[] {
   const plan = getChunkPlan();
