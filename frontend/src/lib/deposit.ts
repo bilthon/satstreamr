@@ -3,6 +3,7 @@ import { buildWallet } from './cashu-wallet.js';
 import { getMintUrl } from './config.js';
 import { mintRequest, restoreOutputs, saveOutputs, unblind } from './mint-outputs.js';
 import { readWalletJournal, type PendingDeposit } from './payment-journal.js';
+import { requireWalletOwner } from './wallet-ownership.js';
 import { updateWallet } from './wallet-store.js';
 
 export const DEPOSIT_PENDING = 'Deposit not yet credited. Check pending deposits in the app. If you already paid, do not pay again.';
@@ -11,6 +12,7 @@ const settlements = new Map<string, Promise<Proof[]>>();
 export async function requestMintQuote(amount: number): Promise<{ quote: string; invoice: string }> {
   if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Invalid deposit amount');
   const mint = getMintUrl();
+  requireWalletOwner();
   const response = await mintRequest(fetch(`${mint}/v1/mint/quote/bolt11`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ amount, unit: 'sat' }),
@@ -64,6 +66,7 @@ async function settle(quote: string, amount: number): Promise<Proof[]> {
       });
       plan = saved;
     }
+    requireWalletOwner();
     const result = await mintRequest(mint.mint({ quote, outputs: plan.outputs.map(output => output.message) }));
     proofs = unblind(plan, result.signatures);
   }

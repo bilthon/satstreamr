@@ -1,4 +1,5 @@
 import { OutputData, type CashuMint, type MintKeys, type Proof, type SerializedBlindedSignature } from '@cashu/cashu-ts';
+import { requireWalletOwner } from './wallet-ownership.js';
 import type { ClaimPlan } from './payment-journal.js';
 
 export async function mintRequest<T>(operation: Promise<T>): Promise<T> {
@@ -39,6 +40,7 @@ export async function restoreOutputs(mint: CashuMint, plan: ClaimPlan): Promise<
 }
 
 export async function swapOutputs(mint: CashuMint, plan: ClaimPlan, inputs: Proof[]): Promise<Proof[]> {
+  requireWalletOwner();
   const result = await mintRequest(mint.swap({
     inputs: inputs.map(({ amount, id, C, secret }) => ({ amount, id, C, secret })),
     outputs: plan.outputs.map(output => output.message),

@@ -263,7 +263,7 @@ To manually smoke-test an end-to-end session:
 On `/app`, open **Wallet**, click **Deposit**, generate an invoice for a few hundred sats, and pay it from a Lightning wallet (in regtest, use `lnd_customer`). The balance should update with no errors. Then click **Withdraw** and pay a fresh invoice back out — balance returns to zero minus fees.
 
 **Gate 2 — WebRTC peer connection**
-Start all services. Go live from `/app` in one tab (streamer) and paste the session ID/invite URL into the Join field of a second tab (viewer). The viewer tab should show "Connected" and display the streamer's video stream. Check the browser console for `iceConnectionState: "connected"`.
+Start all services. Use separate browser profiles or devices for the two wallets. [Only one tab per wallet can make payments or start a session](docs/payment-recovery.md#multiple-tabs). Go live from `/app` as the streamer and paste the session ID/invite URL into the Join field in the viewer profile. The viewer tab should show "Connected" and display the streamer's video stream. Check the browser console for `iceConnectionState: "connected"`.
 
 **Gate 3 — Cashu token over data channel**
 With a live Gate 2 session, watch the browser console. Within ~10 seconds the viewer should log "token sent" and the tutor should log "token claimed". Balances in both wallets update accordingly.

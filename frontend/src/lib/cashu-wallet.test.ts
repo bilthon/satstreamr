@@ -3,6 +3,8 @@ import { preSplitProofs, recoverPreparation } from './cashu-wallet.js';
 import { getBalance, getChunkPlan, getProofs, setProofs } from './wallet-store.js';
 import { readWalletJournal } from './payment-journal.js';
 
+vi.mock('./wallet-ownership.js', () => ({ requireWalletOwner: vi.fn() }));
+
 type Message = { amount: number; id: string; B_: string };
 const sdk = vi.hoisted(() => ({ swap: vi.fn(), restore: vi.fn(), states: vi.fn(), fee: 0 }));
 vi.mock('@cashu/cashu-ts', () => ({

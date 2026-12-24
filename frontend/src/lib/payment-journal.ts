@@ -1,5 +1,7 @@
 import type { MintKeys, Proof, SerializedBlindedMessage } from '@cashu/cashu-ts';
 
+import { requireWalletOwner } from './wallet-ownership.js';
+
 export interface ClaimPlan {
   keys: MintKeys;
   outputs: { message: SerializedBlindedMessage; factor: string; secret: number[] }[];
@@ -121,6 +123,7 @@ export function readWalletJournal(): WalletJournal {
 }
 
 export function writeWalletJournal(journal: WalletJournal): void {
+  requireWalletOwner();
   localStorage.setItem(STORAGE_KEY, JSON.stringify(journal));
 }
 

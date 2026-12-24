@@ -3,6 +3,7 @@ import { buildWallet, WITHDRAWAL_PENDING } from './cashu-wallet.js';
 import { getMintUrl } from './config.js';
 import { mintRequest, saveOutputs, unblind } from './mint-outputs.js';
 import { readWalletJournal, type PendingWithdrawal, type WithdrawalQuote } from './payment-journal.js';
+import { requireWalletOwner } from './wallet-ownership.js';
 import { updateWallet } from './wallet-store.js';
 
 type Status = Awaited<ReturnType<CashuMint['checkMeltQuote']>>;
@@ -87,6 +88,7 @@ export async function payWithdrawal(terms: WithdrawalQuote, inputs: Proof[]) {
       journal.proofs = kept;
       journal.withdrawal = pending;
     });
+    requireWalletOwner();
     const status = await mintRequest(new CashuMint(mint).melt({ quote,
       inputs: inputs.map(({ amount, id, secret, C }) => ({ amount, id, secret, C })),
       outputs: plan.outputs.map(o => o.message),

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
-import { nextTick } from 'vue';
+import { requireWalletOwner } from '../lib/wallet-ownership.js';
 
 const { unsubscribe, subscribe } = vi.hoisted(() => {
   const unsubscribe = vi.fn();
@@ -14,17 +14,16 @@ vi.mock('../payments/cashu-home-wallet.js', () => ({ cashuHomeWallet: {
   subscribe,
 } }));
 
-it('cleans up on page exit and remounts on back-forward cache restoration without a wrapper', async () => {
+it('cleans up on page exit and revokes access before entering the back-forward cache', async () => {
+  Object.defineProperty(navigator, 'locks', { value: {
+    request: async (name: string, _: LockOptions, grant: LockGrantedCallback<void>) => grant({ name, mode: 'exclusive' }),
+  } });
   await import('../pages/home.js');
   // Mounted straight onto <body>: no wrapper element, app bar renders first.
   expect(document.body.firstElementChild?.tagName).toBe('HEADER');
   expect(document.querySelector('#start-streaming-btn')).not.toBeNull();
   window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
   expect(unsubscribe).toHaveBeenCalledOnce();
-  window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
-  await nextTick();
-  expect(document.querySelector('#start-streaming-btn')).not.toBeNull();
-  expect(subscribe).toHaveBeenCalledTimes(2);
-  window.dispatchEvent(new PageTransitionEvent('pagehide'));
-  expect(unsubscribe).toHaveBeenCalledTimes(2);
+  expect(requireWalletOwner).toThrow();
+  expect(subscribe).toHaveBeenCalledOnce();
 });
