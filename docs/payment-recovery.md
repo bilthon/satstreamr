@@ -15,6 +15,18 @@ Streaming payments retain the same token until settlement is confirmed. A missin
 
 The journal contains wallet secrets. Do not include its contents in diagnostics, screenshots, or shared issue reports. Data-channel logs include message types, not tokens.
 
+## Multiple tabs
+
+One tab controls a wallet at a time. Other tabs display the available balance but cannot join a session, capture media, or move funds. To switch tabs, close the controlling tab or navigate it away from the app, then select **Try again** in the other tab. This reloads the requested URL and reads the saved journal. It does not transfer live media or session membership.
+
+`/app`, `/app/live`, and `/app/session` request the same exclusive Web Lock before mounting. The lock covers the document lifetime, including waits on the mint. Journal and prepared-group writes and mint submissions also check ownership. `storage` events refresh read-only balances; they do not grant permission to write.
+
+On `pagehide` the document revokes write permission and releases the lock. Restoring from the back-forward cache forces a fresh load so that old callbacks cannot write again. The browser releases the lock on a crash. A suspended tab can retain it. We never take over based on a timer. A request already sent to the mint can still succeed; use the recovery paths below.
+
+Use current Chrome, Edge, Firefox or Safari with Web Locks available in a secure context (HTTPS or trusted localhost). Missing or denied lock access leaves the wallet read-only. The browser tests exercise Chrome, including denied access. Close old app versions before upgrading: a client that does not follow this protocol can still write to storage.
+
+`e2e/tests/wallet-tabs.spec.ts` opens pages sharing an origin and browser context. It races writes, checks balance updates, navigates back, crashes the owner, and hands off a regtest withdrawal after losing the mint response.
+
 ## Retry behavior
 
 The viewer retransmits the pending token every five seconds. A pending reply or repeated missing confirmation pauses new spending. There is no new token for a missed interval and no catch-up billing. A reload loads the pending token even if the available balance is zero or the video has not resumed.
@@ -43,7 +55,7 @@ Return to `/app` in the same browser profile and origin after an interruption. T
 
 For a paid quote, the wallet saves the exact output secrets and blinding factors before requesting issuance. If a plan exists, it first asks the original mint to restore those outputs. Only a paid, unissued quote allows another submission, with the same outputs. An `ISSUED` response alone is not a credit. Incomplete signatures or unavailable mint state leave the record pending.
 
-The wallet adds the proofs and removes the pending quote in one journal write. Concurrent checks within one page share an attempt. This does not coordinate multiple tabs. A local polling timeout does not prove invoice expiry. Unpaid quotes remain recorded, including old invoices. Do not clear browser storage or downgrade while a deposit is pending. Deposits created before this change have no recovery record.
+The wallet adds the proofs and removes the pending quote in one journal write. Concurrent checks in the controlling tab share an attempt. A local polling timeout does not prove invoice expiry. Unpaid quotes remain recorded, including old invoices. Do not clear browser storage or downgrade while a deposit is pending. Deposits created before this change have no recovery record.
 
 `e2e/tests/deposit-recovery.spec.ts` checks invoice suppression when storage fails, reload after payment, blocked issuance, a dropped issuance response, failed local credit, and a second reload after recovery. The tests disable traces and capture only wallet status after leaving the invoice screen.
 
@@ -75,7 +87,7 @@ Confirmation of that chunk clears the deadline and enables media again, unless t
 
 ## Limits
 
-- This retains the existing single-writer wallet assumption. Concurrent wallet mutations from multiple tabs on the same origin are not serialized. A `localStorage` write is atomic, but a read-modify-write across tabs is not a transaction.
+- Ownership applies only to cooperating pages sharing the same origin and browser storage partition. Different profiles and devices have independent wallets.
 - Recovery requires the same browser storage and a mint that supports restoration. Clearing storage destroys the saved secrets. Payments sent before this journal existed have no recovery records. Old frontend versions cannot read the new journal format.
 - Confirmed receipts remain stored to prevent old retries from crediting spent funds again. Retention and export controls are not implemented. A storage quota failure pauses settlement without discarding its existing recovery data.
 - An ended session does not yet have a wallet UI for reconciling abandoned pending payments. Their records remain stored.

@@ -14,6 +14,7 @@
  * until a payment takes the group.
  */
 
+import { requireWalletOwner } from './wallet-ownership.js';
 import type { Proof } from '@cashu/cashu-ts';
 import { readWalletJournal, writeWalletJournal, type WalletJournal } from './payment-journal.js';
 
@@ -151,6 +152,7 @@ export function getChunkPlan(): { amount: number; groups: Proof[][] } {
 
 /** Remembers which proofs form each prepared payment. Does not move proofs. */
 export function setChunkPlan(amount: number, groups: Proof[][]): void {
+  requireWalletOwner();
   if (groups.length === 0) {
     localStorage.removeItem(CHUNK_KEY);
     return;
@@ -163,6 +165,7 @@ export function setChunkPlan(amount: number, groups: Proof[][]): void {
 }
 
 export function clearChunkPlan(): void {
+  requireWalletOwner();
   localStorage.removeItem(CHUNK_KEY);
 }
 

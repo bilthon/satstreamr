@@ -4,6 +4,8 @@ import { addProofs, getBalance, getProofs, setProofs } from '../lib/wallet-store
 import { readWalletJournal } from '../lib/payment-journal.js';
 import { recoverWithdrawal } from '../lib/withdrawal.js';
 
+vi.mock('../lib/wallet-ownership.js', () => ({ requireWalletOwner: vi.fn() }));
+
 const sdk = vi.hoisted(() => ({ quote: vi.fn(), melt: vi.fn(), check: vi.fn(), states: vi.fn(), restore: vi.fn(), load: vi.fn(), feePpk: 500 }));
 const proof = (amount: number) => ({ amount, id: 'key', secret: `secret-${amount}`, C: 'point' });
 vi.mock('@cashu/cashu-ts', () => ({

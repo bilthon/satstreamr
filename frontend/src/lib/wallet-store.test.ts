@@ -67,6 +67,8 @@ import {
 } from './wallet-store.js';
 import type { Proof } from '@cashu/cashu-ts';
 
+vi.mock('./wallet-ownership.js', () => ({ requireWalletOwner: vi.fn() }));
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------

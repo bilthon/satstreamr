@@ -22,6 +22,7 @@ import { getMintUrl } from './config.js';
 import { clearChunkPlan, getChunkPlan, getProofs, setChunkPlan } from './wallet-store.js';
 import { readWalletJournal, type WithdrawalQuote } from './payment-journal.js';
 import { reservePreparation, settlePreparation } from './wallet-preparation.js';
+import { requireWalletOwner } from './wallet-ownership.js';
 import { mintRequest } from './mint-outputs.js';
 
 export const WITHDRAWAL_PENDING = 'Withdrawal pending. Do not pay again. Check the withdrawal in the app.';
@@ -215,6 +216,7 @@ export async function getMeltQuote(
   if (readWalletJournal().withdrawal) throw new Error(WITHDRAWAL_PENDING);
   const mint = getMintUrl();
   const { wallet } = await mintRequest(buildWallet());
+  requireWalletOwner();
   const meltQuote = await mintRequest(wallet.createMeltQuote(invoice));
   if (!meltQuote.quote || meltQuote.state !== 'UNPAID' || meltQuote.unit !== 'sat' || meltQuote.request !== invoice
     || !Number.isSafeInteger(meltQuote.amount) || meltQuote.amount <= 0

@@ -42,6 +42,9 @@ vi.mock('../payments/cashu-session-payments.js', () => ({
 }));
 const flush = async (): Promise<void> => { for (let i = 0; i < 12; i++) await nextTick(); };
 const el = (id: string): HTMLElement => document.getElementById(id)!;
+Object.defineProperty(navigator, 'locks', { value: {
+  request: async (name: string, _: LockOptions, grant: LockGrantedCallback<void>) => grant({ name, mode: 'exclusive' }),
+} });
 const pageListeners = vi.spyOn(window, 'addEventListener');
 afterAll(() => pageListeners.mockRestore());
 
@@ -99,15 +102,13 @@ it('characterizes viewer manual join without media or preparation before consent
   expect(mock.prepare).not.toHaveBeenCalled();
 });
 
-it('disposes the room on pagehide and creates a fresh view after bfcache restoration', async () => {
+it('disposes the room and revokes wallet access on pagehide', async () => {
   window.history.replaceState({}, '', '/app/session');
   await import('../pages/room.js');
-  const video = el('local-video');
+  const { requireWalletOwner } = await import('../lib/wallet-ownership.js');
+  expect(requireWalletOwner).not.toThrow();
   window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
   expect(document.getElementById('local-video')).toBeNull();
   expect(mock.disconnect).toHaveBeenCalledOnce();
-  window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
-  await flush();
-  expect(el('local-video')).not.toBe(video);
-  expect(document.body.firstElementChild?.tagName).toBe('HEADER');
+  expect(requireWalletOwner).toThrow();
 });

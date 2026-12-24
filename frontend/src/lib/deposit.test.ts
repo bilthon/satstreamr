@@ -3,6 +3,8 @@ import { checkMintQuote, mintProofsFromQuote, recoverDeposits, requestMintQuote 
 import { getBalance, setProofs } from './wallet-store.js';
 import { readWalletJournal } from './payment-journal.js';
 
+vi.mock('./wallet-ownership.js', () => ({ requireWalletOwner: vi.fn() }));
+
 const sdk = vi.hoisted(() => ({ mint: vi.fn(), restore: vi.fn() }));
 vi.mock('@cashu/cashu-ts', () => ({
   CashuMint: class { mint = sdk.mint; restore = sdk.restore; },

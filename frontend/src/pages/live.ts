@@ -4,6 +4,7 @@ import { getMintUrl } from '../lib/config.js';
 import RoomApp from '../app/RoomApp.vue';
 import { createRoomServices } from '../app/room-services.js';
 
+import { walletPage } from './wallet-page.js';
 import { captureMedia, type MediaSelection } from '../lib/media-capture.js';
 
 let app: App | undefined;
@@ -30,17 +31,4 @@ function unmount(): void {
   app?.unmount();
   app = undefined;
 }
-function restore(event: PageTransitionEvent): void {
-  if (event.persisted && !app) mount();
-}
-mount();
-
-window.addEventListener('pagehide', unmount);
-window.addEventListener('pageshow', restore);
-if (import.meta.hot) {
-  import.meta.hot.dispose(() => {
-    window.removeEventListener('pagehide', unmount);
-    window.removeEventListener('pageshow', restore);
-    unmount();
-  });
-}
+walletPage(mount, unmount);

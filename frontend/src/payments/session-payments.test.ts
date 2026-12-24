@@ -5,6 +5,8 @@ import { getMintUrl } from '../lib/config.js';
 import { readWalletJournal } from '../lib/payment-journal.js';
 import type { DataChannelMessage } from '../types/data-channel.js';
 
+vi.mock('../lib/wallet-ownership.js', () => ({ requireWalletOwner: vi.fn() }));
+
 const sdk = vi.hoisted(() => ({ decode: vi.fn(), states: vi.fn(), claim: vi.fn(), restore: vi.fn() }));
 vi.mock('@cashu/cashu-ts', () => ({
   getDecodedToken: sdk.decode,
