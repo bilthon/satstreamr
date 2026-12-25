@@ -34,6 +34,14 @@ The probe loaded Satstreamr's Vite SDK module in four isolated Chrome contexts. 
 
 **Do not count restored signatures as balance.** The [SDK scan](https://github.com/cashubtc/cashu-ts/blob/846cc46f270d6bf601f0facaa059ca061cde328f/src/CashuWallet.ts#L899-L975) returns spent proofs too. Filter by [state](https://github.com/cashubtc/cashu-ts/blob/846cc46f270d6bf601f0facaa059ca061cde328f/src/CashuWallet.ts#L1416) and reconcile with outgoing reservations. Even `UNSPENT` does not prove exclusive ownership of a token already delivered to a peer.
 
+## Seed preview, not a wallet backup
+
+On the isolated Vite verification stack, open `https://consumer.localhost:5174/app?seed-preview`. Generate disposable test words only. The preview requires development mode and the verification mint URL. It is not part of the production build. No current or future payments use this preview record.
+
+The browser generates 128 bits of entropy for 12 English BIP-39 words. After confirmation, `satstreamr_seed_preview` stores `v1:` plus base64 of a 16-byte random salt, 12-byte random IV and AES-256-GCM ciphertext with a 16-byte tag. The local password derives the encryption key via PBKDF2-SHA256 (600,000 iterations). It is **not** a BIP-39 passphrase. Recovery from the words does not depend on this password.
+
+This protects the preview entropy at rest, not spendable Cashu proofs or the payment journal. A weak password permits offline guessing. It does not defend against malicious scripts, browser extensions or an unlocked device. Closing the preview clears references; JavaScript cannot guarantee erasure of strings. There is no reset or overwrite path. Test with `cd e2e && npx playwright test tests/seed-preview.spec.ts`.
+
 ## Integration requirements
 
 1. [Wallet construction](../frontend/src/lib/cashu-wallet.ts) does not pass `bip39seed`. A seed alone is insufficient: [deposits](../frontend/src/lib/deposit.ts), [preparation](../frontend/src/lib/wallet-preparation.ts), [incoming receipts](../frontend/src/payments/cashu-receipt.ts) and [withdrawal change](../frontend/src/lib/withdrawal.ts) explicitly create random outputs. Use the SDK's [deterministic output factories](https://github.com/cashubtc/cashu-ts/blob/846cc46f270d6bf601f0facaa059ca061cde328f/src/model/OutputData.ts#L199-L235) at all four boundaries. Verify blank change outputs separately.
