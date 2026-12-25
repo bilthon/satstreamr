@@ -4,8 +4,10 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { getMintUrl } from './config.js';
 import { mintRequest } from './mint-outputs.js';
 import { supportedKeyset } from './payment-journal.js';
+import { seedFingerprint } from './output-plan.js';
 
 interface Finding {
+  blinded: string;
   counter: number;
   proof: Proof;
   state: 'UNSPENT' | 'PENDING' | 'SPENT';
@@ -13,7 +15,7 @@ interface Finding {
 
 // A range describes search coverage only. Neither its end nor the last signature
 // tells us which counters were reserved without ever receiving a signature.
-interface SearchWindow { start: number; count: number }
+export interface SearchWindow { start: number; count: number }
 
 async function scanBatch(wallet: CashuWallet, seed: Uint8Array, keys: MintKeys, start: number, count: number) {
   const batch = OutputData.createDeterministicData(0, seed, start, keys, Array(count).fill(0));
@@ -29,7 +31,7 @@ async function scanBatch(wallet: CashuWallet, seed: Uint8Array, keys: MintKeys, 
       || (message.amount !== 0 && message.amount !== signature.amount)) throw new Error();
     requested.delete(message.B_);
     match.output.blindedMessage.amount = signature.amount;
-    return { counter: match.counter, proof: match.output.toProof(signature, keys) };
+    return { blinded: message.B_, counter: match.counter, proof: match.output.toProof(signature, keys) };
   });
   const states = await mintRequest(wallet.checkProofsStates(matches.map(m => m.proof)));
   if (states.length !== matches.length) throw new Error();
@@ -64,7 +66,7 @@ export async function discoverProofs(words: string, window: SearchWindow = { sta
         findings.push(...await scanBatch(wallet, seed, keys, i, Math.min(100, start + count - i)));
       }
     }
-    return { mint, keysets: ids, start, endExclusive: start + count, findings };
+    return { mint, seedId: await seedFingerprint(seed), keysets: ids, start, endExclusive: start + count, findings };
   } catch {
     throw new Error('Discovery incomplete. Check the mint and retry.');
   } finally { seed.fill(0); }

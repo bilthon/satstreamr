@@ -3,7 +3,7 @@ import { buildWallet } from './cashu-wallet.js';
 import { getMintUrl } from './config.js';
 import { allocatePlan } from './output-plan.js';
 import { mintRequest, restoreOutputs, unblind } from './mint-outputs.js';
-import { readWalletJournal, type PendingDeposit } from './payment-journal.js';
+import { readWalletJournal, type PendingDeposit, type WalletJournal } from './payment-journal.js';
 import { requireWalletOwner } from './wallet-ownership.js';
 import { updateWallet } from './wallet-store.js';
 
@@ -71,15 +71,18 @@ async function settle(quote: string, amount: number): Promise<Proof[]> {
     proofs = unblind(plan, result.signatures);
   }
   const received = proofs;
-  if (received.reduce((sum, proof) => sum + proof.amount, 0) !== amount) throw new Error(DEPOSIT_PENDING);
-  const first = plan?.outputs[0]?.message.B_;
-  updateWallet(journal => {
-    const current = journal.deposits?.find(item => sameDeposit(item, quote));
-    if (!first || current?.plan?.outputs[0]?.message.B_ !== first) throw new Error(DEPOSIT_PENDING);
-    journal.proofs.push(...received);
-    journal.deposits = journal.deposits?.filter(item => item !== current) ?? [];
-  });
+  updateWallet(journal => creditDeposit(journal, { ...pending, plan }, received));
   return received;
+}
+
+export function creditDeposit(journal: WalletJournal, pending: PendingDeposit, received: Proof[]): void {
+  const current = journal.deposits?.find(item => sameDeposit(item, pending.quote));
+  if (!current?.plan || current.amount !== pending.amount || current.mint !== pending.mint
+    || current.plan.outputs.length !== received.length || pending.plan?.outputs.length !== received.length
+    || current.plan.outputs.some((o, i) => o.message.B_ !== pending.plan?.outputs[i]?.message.B_)
+    || received.reduce((sum, proof) => sum + proof.amount, 0) !== current.amount) throw new Error(DEPOSIT_PENDING);
+  journal.proofs.push(...received);
+  journal.deposits = journal.deposits?.filter(item => item !== current) ?? [];
 }
 
 export function mintProofsFromQuote(quote: string, amount: number): Promise<Proof[]> {

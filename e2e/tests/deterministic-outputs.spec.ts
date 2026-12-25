@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../support/fixtures';
 import { fundViewer, joinStream, startStream } from '../support/session';
-import { run } from '../support/stack';
+import { payInvoice, run } from '../support/stack';
 import { evidence } from '../support/evidence';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
@@ -26,6 +26,85 @@ async function unlock(page: Page, mode: 'create' | 'resume') {
     });
   }, mode);
 }
+
+async function reconcile(page: Page) {
+  return page.evaluate(async () => {
+    const { revealPhrase } = await import('/src/lib/seed-vault.ts');
+    const { reconcileProofs } = await import('/src/lib/proof-reconciliation.ts');
+    return reconcileProofs(await revealPhrase('disposable regtest only'));
+  });
+}
+
+test('reconciliation credits a lost deposit reply once using the original plan and no new issuance', async ({ viewer }) => {
+  test.setTimeout(120_000);
+  await viewer.locator('#wallet-btn').waitFor();
+  await unlock(viewer, 'create');
+  let issued = 0;
+  await viewer.route('**/v1/mint/bolt11', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    issued++;
+    await route.abort('failed');
+  });
+  await viewer.locator('#wallet-btn').click();
+  await viewer.getByRole('button', { name: 'Deposit', exact: true }).click();
+  await viewer.getByLabel('Amount to deposit').fill('100');
+  await viewer.getByRole('button', { name: 'Get invoice', exact: true }).click();
+  const code = viewer.locator('#dep-invoice code');
+  await expect(code).toHaveText(/^lnbcrt[0-9a-z]+$/);
+  expect((await payInvoice((await code.innerText()).trim())).includes('Payment status: SUCCEEDED')).toBe(true);
+  await expect(viewer.locator('#dep-err')).toContainText('Check pending deposits', { timeout: 15_000 });
+  await expect(viewer.locator('#bar-balance')).toHaveText('0 S');
+  const first = await reconcile(viewer);
+  expect(first).toMatchObject({ credited: 100, existing: 0, unverified: 0 });
+  await expect(viewer.locator('#bar-balance')).toHaveText('100 S');
+  const repeat = await reconcile(viewer);
+  expect(repeat).toMatchObject({ credited: 0, existing: 100, unverified: 0 });
+  await viewer.reload();
+  await expect(viewer.locator('#bar-balance')).toHaveText('100 S');
+  await expect(viewer.locator('#pending-deposits')).toHaveCount(0);
+  expect(issued).toBe(1);
+  await evidence('nut13').text('deposit-reconciliation.json', JSON.stringify({ issued, first, repeat }));
+});
+
+test('a delivered but unspent token stays reserved, even during recovery with words alone', async ({ viewer, tutor, page }) => {
+  test.setTimeout(150_000);
+  await viewer.locator('#wallet-btn').waitFor();
+  await unlock(viewer, 'create');
+  await fundViewer(viewer, 100);
+  await viewer.evaluate(async () => {
+    const url = performance.getEntriesByType('resource').find(e => e.name.includes('/lib/cashu-wallet.ts'))!.name;
+    await (await import(url)).preSplitProofs(2);
+  });
+  await tutor.route('**/v1/swap', route => route.abort('failed'));
+  await joinStream(viewer, await startStream(tutor));
+  await expect(viewer.locator('#mint-grace-status')).toBeVisible({ timeout: 20_000 });
+  await viewer.getByRole('button', { name: 'Leave', exact: true }).click();
+  for (const participant of [viewer, tutor]) {
+    await participant.locator('#summary-close-btn').click();
+    await expect(participant.locator('#stream-payments')).toContainText('2 sats');
+  }
+  const original = await reconcile(viewer);
+  expect(original).toMatchObject({ credited: 0, existing: 97, held: 2, unverified: 0 });
+  await expect(viewer.locator('#bar-balance')).toHaveText('97 S');
+  const words = await viewer.evaluate(async () => (await import('/src/lib/seed-vault.ts')).revealPhrase('disposable regtest only'));
+  await page.goto('https://consumer.localhost:5174/app');
+  await expect(page.locator('#bar-balance')).toHaveText('0 S');
+  const clean = await page.evaluate(async phrase => {
+    const { reconcileProofs } = await import('/src/lib/proof-reconciliation.ts');
+    const totals = await reconcileProofs(phrase);
+    return { ...totals, empty: !localStorage.getItem('satstreamr_wallet_proofs') };
+  }, words);
+  expect(clean).toMatchObject({ credited: 0, existing: 0, unverified: 99, empty: true });
+  await tutor.unroute('**/v1/swap');
+  await tutor.locator('#stream-payments').getByRole('button').click();
+  await expect(tutor.locator('#bar-balance')).toHaveText('1 S');
+  const settled = await reconcile(viewer);
+  expect(settled).toMatchObject({ credited: 0, existing: 97, held: 0, spent: original.spent + 2 });
+  await expect(viewer.locator('#stream-payments')).toContainText('2 sats');
+  await evidence('nut13').text('delivery-reconciliation.json', JSON.stringify({ original, clean, settled }));
+});
 
 async function restored(page: Page) {
   return page.evaluate(async () => {
