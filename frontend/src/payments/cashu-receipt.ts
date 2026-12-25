@@ -1,10 +1,11 @@
-import { CashuMint, OutputData, getDecodedToken, type Proof } from '@cashu/cashu-ts';
+import { CashuMint, getDecodedToken, type Proof } from '@cashu/cashu-ts';
 import { buildWallet } from '../lib/cashu-wallet.js';
 import { getMintUrl } from '../lib/config.js';
 import { readWalletJournal, writeWalletJournal, type ClaimPlan } from '../lib/payment-journal.js';
 import { updateWallet } from '../lib/wallet-store.js';
 import { assertSameMint } from '../lib/mint-guard.js';
-import { mintRequest, restoreOutputs, saveOutputs, swapOutputs } from '../lib/mint-outputs.js';
+import { allocatePlan } from '../lib/output-plan.js';
+import { mintRequest, restoreOutputs, swapOutputs } from '../lib/mint-outputs.js';
 
 export async function settleReceipt(key: string, token: string): Promise<{ amount: number; newlyCredited: boolean }> {
   let receipt = readWalletJournal().receipts[key];
@@ -32,9 +33,11 @@ export async function settleReceipt(key: string, token: string): Promise<{ amoun
     if (!plan) {
       const amount = inputs.reduce((sum, proof) => sum + proof.amount, 0) - wallet.getFeesForProofs(inputs);
       if (amount <= 0) throw new Error('Payment cannot cover mint fee');
-      plan = saveOutputs(mintKeys, OutputData.createRandomData(amount, mintKeys));
       const journal = readWalletJournal();
-      journal.receipts[key] = { kind: 'pending', token, plan };
+      const current = journal.receipts[key];
+      if (current?.kind !== 'pending' || current.token !== token) throw new Error('Receipt changed');
+      current.plan ??= allocatePlan(journal, mintKeys, { amount });
+      plan = current.plan;
       writeWalletJournal(journal);
     }
     proofs = await swapOutputs(mint, plan, inputs);

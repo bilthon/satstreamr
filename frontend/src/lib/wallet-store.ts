@@ -54,11 +54,12 @@ export function setProofs(proofs: Proof[]): void {
   updateWallet(journal => { journal.proofs = proofs; });
 }
 
-export function updateWallet(change: (journal: WalletJournal) => void): void {
+export function updateWallet<T>(change: (journal: WalletJournal) => T): T {
   const journal = readWalletJournal();
-  change(journal);
+  const result = change(journal);
   writeWalletJournal(journal);
   notifyListeners();
+  return result;
 }
 
 /** Appends the provided proofs to the existing stored proofs. */

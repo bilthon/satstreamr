@@ -36,15 +36,23 @@ The probe loaded Satstreamr's Vite SDK module in four isolated Chrome contexts. 
 
 ## Seed preview, not a wallet backup
 
-On the isolated Vite verification stack, open `https://consumer.localhost:5174/app?seed-preview`. Generate disposable test words only. The preview requires development mode and the verification mint URL. It is not part of the production build. No current or future payments use this preview record.
+On the isolated Vite verification stack, open `https://consumer.localhost:5174/app?seed-preview`. Generate disposable test words only. The preview requires development mode and the verification mint URL. It is not part of the production build. Opening the preview does not enroll a wallet. Only automated tests connect disposable vaults to payments.
 
 The browser generates 128 bits of entropy for 12 English BIP-39 words. After confirmation, `satstreamr_seed_preview` stores `v1:` plus base64 of a 16-byte random salt, 12-byte random IV and AES-256-GCM ciphertext with a 16-byte tag. The local password derives the encryption key via PBKDF2-SHA256 (600,000 iterations). It is **not** a BIP-39 passphrase. Recovery from the words does not depend on this password.
 
 This protects the preview entropy at rest, not spendable Cashu proofs or the payment journal. A weak password permits offline guessing. It does not defend against malicious scripts, browser extensions or an unlocked device. Closing the preview clears references; JavaScript cannot guarantee erasure of strings. There is no reset or overwrite path. Test with `cd e2e && npx playwright test tests/seed-preview.spec.ts`.
 
+## Deterministic payment tests
+
+Run `cd e2e && npx playwright test tests/deterministic-outputs.spec.ts` against the isolated verification stack. Only fresh test profiles enroll. [Output allocation](../frontend/src/lib/output-plan.ts) uses the SDK's [deterministic factories](https://github.com/cashubtc/cashu-ts/blob/846cc46f270d6bf601f0facaa059ca061cde328f/src/model/OutputData.ts#L199-L235) for deposits, preparation, incoming receipts and withdrawal change. Normal wallets keep their random outputs and version 1 journal.
+
+Test wallets use version 2 so older clients reject the journal instead of dropping counters. One write saves the pending plan and next counter per keyset, bound to one mint and seed fingerprint. A locked wallet can settle a saved plan but cannot create a new one. The fingerprint is local, not an authentication mechanism. A stale or partially deleted counter map is unsafe. Never reuse test words or copy the journal between devices.
+
+In regtest a 1,000-sat deposit used counters 0–5. An interrupted preparation reserved 6–17 and recovered after reload without advancing again. A 100-sat withdrawal reserved 18–24, including five unsigned blanks. After 3 sats in total fees, NUT-09 and NUT-07 recovered the same 897 sats and proofs as the wallet. A separate streaming test recovered the streamer's net 1 sat. These checks use known counter bounds, not a clean-profile restore.
+
 ## Integration requirements
 
-1. [Wallet construction](../frontend/src/lib/cashu-wallet.ts) does not pass `bip39seed`. A seed alone is insufficient: [deposits](../frontend/src/lib/deposit.ts), [preparation](../frontend/src/lib/wallet-preparation.ts), [incoming receipts](../frontend/src/payments/cashu-receipt.ts) and [withdrawal change](../frontend/src/lib/withdrawal.ts) explicitly create random outputs. Use the SDK's [deterministic output factories](https://github.com/cashubtc/cashu-ts/blob/846cc46f270d6bf601f0facaa059ca061cde328f/src/model/OutputData.ts#L199-L235) at all four boundaries. Verify blank change outputs separately.
-2. Persist per-mint/keyset counter reservations with recovery plans before submission. Retries must reuse the same plan. Track unused ranges: the default scan stops after three empty batches of 100 and can miss later signatures after a large gap. Treat last counter 0 as valid. The tab lock does not coordinate different devices.
+1. Design enrollment and unlocking for users before enabling deterministic outputs outside the harness. Verify the production mint and historical keysets.
+2. Preserve counter reservations and reuse the same plan on retries. Track unused ranges: the default scan stops after three empty batches of 100 and can miss later signatures after a large gap. Treat last counter 0 as valid. The tab lock does not coordinate different devices.
 3. Keep the original mint identity, keysets, pending quotes, delivered tokens, receipt records and counter metadata in a protected backup. A mnemonic alone cannot reconstruct them. Do not blindly import an old journal or make unknown reservations spendable. See [payment recovery](payment-recovery.md).
 4. Existing random proofs are not retroactively derived from a new seed. Back them up before any optional, fee-bearing migration. Test interrupted migration, multiple keysets, concurrent devices and recovery on the intended production mint before rollout.

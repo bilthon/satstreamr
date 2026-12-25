@@ -40,20 +40,31 @@ export interface PendingWithdrawal extends WithdrawalQuote {
   inputs: Proof[];
   plan: ClaimPlan;
 }
-export interface WalletJournal {
+export interface DerivationState {
+  mint: string;
+  seedId: string;
+  next: Record<string, number>;
+}
+type WalletFormat = { version: 1; derivation?: never } | { version: 2; derivation: DerivationState };
+export type WalletJournal = WalletFormat & {
   withdrawal?: PendingWithdrawal;
   deposits?: PendingDeposit[];
   preparation?: PendingPreparation;
-  version: 1;
   proofs: Proof[];
   receipts: Record<string, Receipt>;
   outgoing: Record<string, OutgoingPayment>;
-}
+};
 
 const STORAGE_KEY = 'satstreamr_wallet_proofs';
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const natural = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const strings = (value: unknown): value is Record<string, string> => object(value) && Object.values(value).every(item => typeof item === 'string');
+export const supportedKeyset = (id: string) => /^(00[0-9a-f]{14}|01[0-9a-f]{64})$/.test(id);
+function derivation(value: unknown): value is DerivationState {
+  return object(value) && typeof value.mint === 'string' && typeof value.seedId === 'string'
+    && /^[0-9a-f]{64}$/.test(value.seedId) && object(value.next)
+    && Object.entries(value.next).every(([id, next]) => supportedKeyset(id) && natural(next) && next <= 2 ** 31);
+}
 function proof(value: unknown): value is Proof {
   return object(value) && natural(value.amount) && value.amount > 0 && typeof value.secret === 'string'
     && typeof value.C === 'string' && typeof value.id === 'string'
@@ -110,17 +121,26 @@ export function readWalletJournal(): WalletJournal {
   try { value = JSON.parse(raw); }
   catch { throw new Error('Invalid wallet journal JSON. Stored funds have not been overwritten.'); }
   if (Array.isArray(value) && value.every(proof)) return { version: 1, proofs: value, receipts: {}, outgoing: {} };
-  if (object(value) && value.version === 1 && Array.isArray(value.proofs) && value.proofs.every(proof)
+  if (object(value) && Array.isArray(value.proofs) && value.proofs.every(proof)
     && receipts(value.receipts) && outgoingPayments(value.outgoing)
     && (value.withdrawal === undefined || withdrawal(value.withdrawal))
     && (value.deposits === undefined || (Array.isArray(value.deposits) && value.deposits.every(deposit)))
     && (value.preparation === undefined || preparation(value.preparation))) {
-    return { version: 1, proofs: value.proofs, receipts: value.receipts, outgoing: value.outgoing,
+    const data = { proofs: value.proofs, receipts: value.receipts, outgoing: value.outgoing,
       ...(value.withdrawal ? { withdrawal: value.withdrawal } : {}),
       ...(value.deposits ? { deposits: value.deposits } : {}),
       ...(value.preparation ? { preparation: value.preparation } : {}) };
+    if (value.version === 1 && value.derivation === undefined) return { version: 1, ...data };
+    if (value.version === 2 && derivation(value.derivation)) return { version: 2, derivation: value.derivation, ...data };
   }
   throw new Error('Invalid wallet journal. Payments are disabled; stored funds have not been overwritten.');
+}
+
+export function initializeDerivation(state: DerivationState): void {
+  if (!import.meta.env.DEV || localStorage.getItem(STORAGE_KEY) !== null || !derivation(state)) {
+    throw new Error('A fresh verification wallet is required');
+  }
+  writeWalletJournal({ version: 2, proofs: [], receipts: {}, outgoing: {}, derivation: state });
 }
 
 export function writeWalletJournal(journal: WalletJournal): void {
