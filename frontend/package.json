@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@cashu/cashu-ts": "^2.9.0",
+    "@scure/bip39": "2.5.0",
     "qrcode": "^1.5.4",
     "vue": "^3.5.44"
   },
