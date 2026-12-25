@@ -6,7 +6,7 @@ import { evidence } from '../support/evidence';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 
-// Only disposable test contexts. Neither the phrase nor the seed leaves Chrome.
+// Disposable contexts only. The clean-profile test transfers only the words in memory.
 async function unlock(page: Page, mode: 'create' | 'resume') {
   await page.evaluate(async mode => {
     const vault = await import('/src/lib/seed-vault.ts');
@@ -113,4 +113,86 @@ test('the streamer can restore its net receipt from deterministic outputs', asyn
   await tutor.locator('#summary-close-btn').click();
   await expect(tutor.locator('#bar-balance')).toHaveText('1 S');
   expect(await restored(tutor)).toEqual({ next: 1, signed: 1, exact: true, balance: 1 });
+});
+
+test('discover mixed wallet history from words alone after closing the source profile', async ({ viewer, tutor, page }) => {
+  test.setTimeout(180_000);
+  const home = 'https://consumer.localhost:5174/app';
+  await viewer.locator('#wallet-btn').waitFor();
+  await unlock(viewer, 'create');
+  await fundViewer(viewer, 1000);
+  await viewer.evaluate(async () => {
+    const url = performance.getEntriesByType('resource').find(e => e.name.includes('/lib/cashu-wallet.ts'))!.name;
+    await (await import(url)).preSplitProofs(2);
+  });
+  await fundViewer(tutor, 100);
+  await joinStream(viewer, await startStream(tutor));
+  await expect(tutor.locator('#sats-received')).toHaveText('2', { timeout: 35_000 });
+  await viewer.getByRole('button', { name: 'Leave', exact: true }).click();
+  await viewer.goto(home);
+  await expect(viewer.locator('#bar-balance')).toHaveText('995 S');
+
+  // Reverse roles without changing the source wallet origin.
+  await tutor.goto('https://producer.localhost:5174/app');
+  await viewer.getByRole('button', { name: 'Start streaming', exact: true }).click();
+  await viewer.locator('#rate').fill('2');
+  await viewer.getByRole('button', { name: '10 s', exact: true }).click();
+  await viewer.getByRole('button', { name: 'Start stream and get link', exact: true }).click();
+  await expect(viewer.locator('#invite-url')).toContainText('/app?join=');
+  await unlock(viewer, 'resume');
+  await joinStream(tutor, (await viewer.locator('#invite-url').innerText()).trim());
+  await expect(viewer.locator('#sats-received')).toHaveText('1', { timeout: 20_000 });
+  await tutor.getByRole('button', { name: 'Leave', exact: true }).click();
+  await viewer.locator('#summary-close-btn').click();
+  await expect(viewer.locator('#bar-balance')).toHaveText('996 S');
+  await unlock(viewer, 'resume');
+  const invoice = JSON.parse(await run('docker', ['exec', 'satstreamr-verify-lnd-customer', 'lncli', '--network=regtest', 'addinvoice', '--amt', '100']));
+  await viewer.locator('#wallet-btn').click();
+  await viewer.getByRole('button', { name: 'Withdraw', exact: true }).click();
+  await viewer.getByLabel('Paste a Lightning invoice').fill(invoice.payment_request);
+  await viewer.locator('#withdraw-pay-btn').click();
+  await expect(viewer.locator('#wd-done')).toContainText('Payment sent');
+  const original = await viewer.evaluate(async () => {
+    const { proofs } = (await import('/src/lib/payment-journal.ts')).readWalletJournal();
+    const signatures = proofs.map((p: { C: string }) => p.C).sort().join(',');
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signatures));
+    const balance = proofs.reduce((sum: number, p: { amount: number }) => sum + p.amount, 0);
+    return { balance, digest: Array.from(new Uint8Array(digest)) };
+  });
+  expect(original.balance).toBeGreaterThan(0);
+  expect(original.balance).toBeLessThan(896);
+  const words = await viewer.evaluate(async () => (await import('/src/lib/seed-vault.ts')).revealPhrase('disposable regtest only'));
+  await viewer.context().close();
+
+  await page.goto(home);
+  await expect(page.locator('#bar-balance')).toHaveText('0 S');
+  await page.route('**/v1/checkstate', route => route.abort('failed'), { times: 1 });
+  const interrupted = await page.evaluate(async phrase => {
+    const { discoverProofs } = await import('/src/lib/proof-discovery.ts');
+    try { await discoverProofs(phrase); }
+    catch (error) { return error instanceof Error && error.message.startsWith('Discovery incomplete'); }
+    return false;
+  }, words);
+  expect(interrupted).toBe(true);
+  const result = await page.evaluate(async phrase => {
+    const { discoverProofs } = await import('/src/lib/proof-discovery.ts');
+    const clean = () => !localStorage.getItem('satstreamr_wallet_proofs') && !localStorage.getItem('satstreamr_seed_preview');
+    if (!clean()) throw new Error('Expected empty wallet');
+    const { findings, endExclusive } = await discoverProofs(phrase);
+    const sums = { UNSPENT: 0, PENDING: 0, SPENT: 0 };
+    const signatures: string[] = [];
+    for (const { proof, state } of findings) {
+      sums[state as keyof typeof sums] += proof.amount;
+      if (state === 'UNSPENT') signatures.push(proof.C);
+    }
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(signatures.sort().join(',')));
+    return { digest: Array.from(new Uint8Array(digest)), clean: clean(), endExclusive, signed: findings.length, ...sums };
+  }, words);
+  const { digest, ...totals } = result;
+  const exact = digest.every((byte, i) => byte === original.digest[i]);
+  await evidence('nut13').text('discovery.json', JSON.stringify({ expected: original.balance, exact, totals }, null, 2));
+  expect(exact).toBe(true);
+  expect(totals).toMatchObject({ clean: true, UNSPENT: original.balance, PENDING: 0 });
+  expect(result.SPENT).toBeGreaterThan(1000);
+  await expect(page.locator('#bar-balance')).toHaveText('0 S');
 });

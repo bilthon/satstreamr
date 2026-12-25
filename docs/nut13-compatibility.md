@@ -50,6 +50,16 @@ Test wallets use version 2 so older clients reject the journal instead of droppi
 
 In regtest a 1,000-sat deposit used counters 0–5. An interrupted preparation reserved 6–17 and recovered after reload without advancing again. A 100-sat withdrawal reserved 18–24, including five unsigned blanks. After 3 sats in total fees, NUT-09 and NUT-07 recovered the same 897 sats and proofs as the wallet. A separate streaming test recovered the streamer's net 1 sat. These checks use known counter bounds, not a clean-profile restore.
 
+## Read-only discovery from a clean profile
+
+Run `cd e2e && npx playwright test tests/deterministic-outputs.spec.ts -g 'discover mixed'` on the verification stack. Use disposable regtest funds and disable debug logging. The test transfers the 12 words in memory after closing the source context. It does not pass the original password, journal, proofs, cookies or counter bounds to the new profile. The app configuration supplies the mint URL.
+
+[Discovery](../frontend/src/lib/proof-discovery.ts) asks the mint for all advertised sat keysets, including inactive ones. It searches counters 0–1,199 per keyset by default, in batches of 100, even across empty batches. Callers can supply a further `{ start, count }` window of up to 1,200 counters. This is bounded coverage, not proof that later signatures do not exist. An unsupported keyset, interrupted request or inconsistent match fails the scan rather than reporting partial totals. A valid but unrelated phrase can return no matches.
+
+The source deposited 1,000 sats, prepared and sent two 2-sat payments, received 1 sat net, then withdrew 100 sats. With fees the wallet held 888 sats. The clean profile lost the first NUT-07 response and retried. Of 510 historical signatures, the unspent set matched the source by amount and sorted signature digest. Spent history totaled 1,156 sats across successive operations, not a net spend. Only aggregate counts, sums and equality flags go to the evidence file.
+
+The returned findings contain sensitive bearer proofs. Do not log or persist them as diagnostics. The verification harness never credits them. `UNSPENT` does not exclude an already delivered token. Neither the scan boundary nor the last signed counter authorizes new output allocation. The source device may still have a usable copy.
+
 ## Integration requirements
 
 1. Design enrollment and unlocking for users before enabling deterministic outputs outside the harness. Verify the production mint and historical keysets.
