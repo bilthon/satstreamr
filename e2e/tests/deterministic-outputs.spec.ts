@@ -1,0 +1,116 @@
+import type { Page } from '@playwright/test';
+import { test, expect } from '../support/fixtures';
+import { fundViewer, joinStream, startStream } from '../support/session';
+import { run } from '../support/stack';
+import { evidence } from '../support/evidence';
+
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+
+// Only disposable test contexts. Neither the phrase nor the seed leaves Chrome.
+async function unlock(page: Page, mode: 'create' | 'resume') {
+  await page.evaluate(async mode => {
+    const vault = await import('/src/lib/seed-vault.ts');
+    const url = performance.getEntriesByType('resource').find(e => e.name.includes('/lib/output-plan.ts'))!.name;
+    const { withVerificationSeed } = await import(url);
+    const password = 'disposable regtest only';
+    if (mode === 'create') {
+      const draft = vault.createSeedDraft();
+      await draft.save(draft.phrase, password, new AbortController().signal);
+    }
+    await new Promise<void>((ready, reject) => {
+      vault.withWalletSeed(password, (seed: Uint8Array) => withVerificationSeed(seed, mode, () =>
+        new Promise<void>(resolve => {
+          window.addEventListener('pagehide', () => resolve(), { once: true });
+          ready();
+        }))).catch(() => reject(new Error('Cannot unlock test wallet')));
+    });
+  }, mode);
+}
+
+async function restored(page: Page) {
+  return page.evaluate(async () => {
+    const { withWalletSeed } = await import('/src/lib/seed-vault.ts');
+    const { getMintUrl } = await import('/src/lib/config.ts');
+    const { readWalletJournal } = await import('/src/lib/payment-journal.ts');
+    const sdk = performance.getEntriesByType('resource').find(e => e.name.includes('/deps/@cashu_cashu-ts.js'))!.name;
+    const { CashuMint, CashuWallet } = await import(sdk);
+    return withWalletSeed('disposable regtest only', async (seed: Uint8Array) => {
+      const wallet = new CashuWallet(new CashuMint(getMintUrl()), { unit: 'sat', bip39seed: seed });
+      await wallet.loadMint();
+      const { derivation, proofs: local } = readWalletJournal();
+      const [id, next] = Object.entries<number>(derivation.next)[0]!;
+      const { proofs } = await wallet.restore(0, next, { keysetId: id });
+      const states = await wallet.checkProofsStates(proofs);
+      type Proof = { secret: string; C: string; amount: number };
+      const unspent: Proof[] = proofs.filter((_: Proof, i: number) => states[i].state === 'UNSPENT');
+      const exact = unspent.length === local.length && unspent.every(p => local.some((q: Proof) =>
+        p.secret === q.secret && p.C === q.C && p.amount === q.amount));
+      return { next, exact, signed: proofs.length, balance: unspent.reduce((sum, p) => sum + p.amount, 0) };
+    });
+  });
+}
+
+test('deterministic issuance, interrupted preparation and Lightning change share a durable counter', async ({ viewer }) => {
+  await viewer.locator('#wallet-btn').waitFor();
+  await unlock(viewer, 'create');
+  await fundViewer(viewer, 1000);
+  const issued = await restored(viewer);
+  expect(issued).toMatchObject({ exact: true, balance: 1000 });
+  expect(issued.next).toBe(issued.signed);
+  await viewer.route('**/v1/swap', async route => {
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    await route.abort('failed');
+  });
+  const reserved = await viewer.evaluate(async () => {
+    const url = performance.getEntriesByType('resource').find(e => e.name.includes('/lib/cashu-wallet.ts'))!.name;
+    const { preSplitProofs } = await import(url);
+    const { readWalletJournal } = await import('/src/lib/payment-journal.ts');
+    try { await preSplitProofs(2, 10); } catch { /* discarded response */ }
+    const journal = readWalletJournal();
+    return { next: Object.values<number>(journal.derivation.next)[0], count: journal.preparation.plan.outputs.length };
+  });
+  expect(reserved.next).toBe(issued.next + reserved.count);
+  await viewer.reload();
+  await viewer.getByRole('button', { name: 'Recover preparation' }).click();
+  await expect(viewer.locator('#bar-balance')).toHaveText('999 S');
+  expect(await restored(viewer)).toMatchObject({ next: reserved.next, exact: true, balance: 999 });
+  await unlock(viewer, 'resume');
+  const node = ['exec', 'satstreamr-verify-lnd-customer', 'lncli', '--network=regtest'];
+  const invoice = JSON.parse(await run('docker', [...node, 'addinvoice', '--amt', '100']));
+  await viewer.locator('#wallet-btn').click();
+  await viewer.getByRole('button', { name: 'Withdraw', exact: true }).click();
+  await viewer.getByLabel('Paste a Lightning invoice').fill(invoice.payment_request);
+  let inputCount = 0;
+  let blanks = 0;
+  viewer.on('request', req => {
+    if (req.method() !== 'POST' || !req.url().endsWith('/v1/melt/bolt11')) return;
+    const body = req.postDataJSON();
+    inputCount = body.inputs.length;
+    blanks = body.outputs.length;
+  });
+  await viewer.locator('#withdraw-pay-btn').click();
+  await expect(viewer.locator('#wd-done')).toContainText('Payment sent');
+  await viewer.reload();
+  await viewer.locator('#wallet-btn').waitFor();
+  const after = await restored(viewer);
+  const fee = Math.ceil(inputCount * 100 / 1000); // verification keyset charges 100 ppk
+  await evidence('nut13').text('output-counts.json', JSON.stringify({ issued, reserved, inputCount, fee, blanks, after }, null, 2));
+  expect(inputCount).toBeGreaterThan(0);
+  expect(after).toMatchObject({ exact: true, balance: 999 - 100 - fee });
+  expect(after.next).toBe(reserved.next! + blanks);
+  expect(after.signed).toBeGreaterThan(reserved.next!);
+  expect(after.next).toBeGreaterThan(after.signed);
+});
+
+test('the streamer can restore its net receipt from deterministic outputs', async ({ viewer, tutor }) => {
+  await fundViewer(viewer, 100);
+  const invite = await startStream(tutor);
+  await unlock(tutor, 'create');
+  await joinStream(viewer, invite);
+  await expect(tutor.locator('#sats-received')).toHaveText('1', { timeout: 20_000 });
+  await viewer.getByRole('button', { name: 'Leave', exact: true }).click();
+  await tutor.locator('#summary-close-btn').click();
+  await expect(tutor.locator('#bar-balance')).toHaveText('1 S');
+  expect(await restored(tutor)).toEqual({ next: 1, signed: 1, exact: true, balance: 1 });
+});

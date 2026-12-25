@@ -1,7 +1,8 @@
-import { CashuMint, OutputData, type Proof } from '@cashu/cashu-ts';
+import { CashuMint, type Proof } from '@cashu/cashu-ts';
 import { buildWallet } from './cashu-wallet.js';
 import { getMintUrl } from './config.js';
-import { mintRequest, restoreOutputs, saveOutputs, unblind } from './mint-outputs.js';
+import { allocatePlan } from './output-plan.js';
+import { mintRequest, restoreOutputs, unblind } from './mint-outputs.js';
 import { readWalletJournal, type PendingDeposit } from './payment-journal.js';
 import { requireWalletOwner } from './wallet-ownership.js';
 import { updateWallet } from './wallet-store.js';
@@ -58,13 +59,12 @@ async function settle(quote: string, amount: number): Promise<Proof[]> {
     if (!status.paid || status.issued) throw new Error(DEPOSIT_PENDING);
     if (!plan) {
       const { mintKeys } = await mintRequest(buildWallet());
-      const saved = saveOutputs(mintKeys, OutputData.createRandomData(amount, mintKeys));
-      updateWallet(journal => {
+      plan = updateWallet(journal => {
         const current = journal.deposits?.find(item => sameDeposit(item, quote));
         if (!current || current.plan || current.amount !== amount) throw new Error(DEPOSIT_PENDING);
-        current.plan = saved;
+        current.plan = allocatePlan(journal, mintKeys, { amount });
+        return current.plan;
       });
-      plan = saved;
     }
     requireWalletOwner();
     const result = await mintRequest(mint.mint({ quote, outputs: plan.outputs.map(output => output.message) }));

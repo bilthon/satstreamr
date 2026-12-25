@@ -1,7 +1,8 @@
-import { CashuMint, OutputData, type Proof } from '@cashu/cashu-ts';
+import { CashuMint, type Proof } from '@cashu/cashu-ts';
 import { buildWallet, WITHDRAWAL_PENDING } from './cashu-wallet.js';
 import { getMintUrl } from './config.js';
-import { mintRequest, saveOutputs, unblind } from './mint-outputs.js';
+import { allocatePlan } from './output-plan.js';
+import { mintRequest, unblind } from './mint-outputs.js';
 import { readWalletJournal, type PendingWithdrawal, type WithdrawalQuote } from './payment-journal.js';
 import { requireWalletOwner } from './wallet-ownership.js';
 import { updateWallet } from './wallet-store.js';
@@ -76,22 +77,22 @@ export async function payWithdrawal(terms: WithdrawalQuote, inputs: Proof[]) {
     if (mint !== getMintUrl() || (expiry && expiry * 1000 <= Date.now()) || !Number.isSafeInteger(inputFee)
       || inputFee < 0 || excess < terms.fee_reserve + inputFee) throw new Error('Invalid withdrawal terms');
     const count = Math.max(1, Math.ceil(Math.log2(excess)));
-    const plan = saveOutputs(mintKeys, OutputData.createRandomData(0, mintKeys, Array(count).fill(0)));
-    if (plan.outputs.length !== count || plan.outputs.some(o => o.message.amount !== 0)) throw new Error('Missing change outputs');
-    const pending = { ...terms, inputs, plan, inputFee };
-    updateWallet(journal => {
+    const pending = updateWallet(journal => {
       const selected = new Set(inputs.map(p => p.secret));
       const kept = journal.proofs.filter(p => !selected.has(p.secret));
       if (journal.withdrawal || selected.size !== inputs.length || journal.proofs.length - kept.length !== inputs.length) {
         throw new Error(WITHDRAWAL_PENDING);
       }
       journal.proofs = kept;
-      journal.withdrawal = pending;
+      const plan = allocatePlan(journal, mintKeys, { blanks: count });
+      if (plan.outputs.length !== count || plan.outputs.some(o => o.message.amount !== 0)) throw new Error('Missing change outputs');
+      journal.withdrawal = { ...terms, inputs, plan, inputFee };
+      return journal.withdrawal;
     });
     requireWalletOwner();
     const status = await mintRequest(new CashuMint(mint).melt({ quote,
       inputs: inputs.map(({ amount, id, secret, C }) => ({ amount, id, secret, C })),
-      outputs: plan.outputs.map(o => o.message),
+      outputs: pending.plan.outputs.map(o => o.message),
     }));
     return await settle(pending, status);
   } catch {
