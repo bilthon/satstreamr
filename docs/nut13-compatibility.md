@@ -1,0 +1,42 @@
+# NUT-13 compatibility in Satstreamr
+
+**Decision:** prototype deterministic recovery with the current SDK and the isolated regtest mint. No dependency upgrade is required for the tested `00` keyset. Do not promise seed-only recovery for existing wallets, unknown keysets, or pending payments.
+
+## Tested stack
+
+- Satstreamr `97daf82`: [frontend lockfile](../frontend/package-lock.json) resolves `@cashu/cashu-ts` 2.9.0. [Mint requirements](../infra/requirements-mint.txt) pin `cashu` 0.19.2.
+- The isolated verification mint at `127.0.0.1:13338` reported `Nutshell/0.19.2` on `GET /v1/info`. It advertised NUT-07 and NUT-09. `GET /v1/keysets` returned one active sat keyset, prefix `00`, 16 hex characters. No production mint was tested.
+- [NUT-13](https://github.com/cashubtc/nuts/blob/fcf80f940ae3669f641bdbc6b0ab28646a66a497/13.md) defines wallet-side derivation. The mint does not need a NUT-13 flag or the seed. It must retain the corresponding signatures for [NUT-09](https://github.com/cashubtc/nuts/blob/fcf80f940ae3669f641bdbc6b0ab28646a66a497/09.md) and answer [NUT-07](https://github.com/cashubtc/nuts/blob/fcf80f940ae3669f641bdbc6b0ab28646a66a497/07.md) state checks. See Nutshell [restore route](https://github.com/cashubtc/nutshell/blob/0.19.2/cashu/mint/router.py#L391-L405) and [ledger](https://github.com/cashubtc/nutshell/blob/0.19.2/cashu/mint/ledger.py#L1100).
+
+## SDK compatibility
+
+Compared `OutputData.createSingleDeterministicData()` with official public vectors. A match required both the secret and blinding factor. Used the BIP-39 seed from the published mnemonic for V1/V2 and the published seed bytes for V3, not the fresh seed used for the regtest test.
+
+| Keyset | Official vectors | Result with 2.9.0 | Tested against Nutshell here? |
+| --- | --- | --- | --- |
+| `00` V1, legacy BIP-32 | [Counters 0–4](https://github.com/cashubtc/nuts/blob/fcf80f940ae3669f641bdbc6b0ab28646a66a497/legacy/tests/13-tests.md#version-1-secret-derivation) | 5/5 matched | Yes |
+| `01` V2, HMAC-SHA256 | [Counters 0–4](https://github.com/cashubtc/nuts/blob/fcf80f940ae3669f641bdbc6b0ab28646a66a497/legacy/tests/13-tests.md#version-2-secret-derivation) | 5/5 matched | No, vectors only |
+| `02` V3 | [Counters 0–3](https://github.com/cashubtc/nuts/blob/fcf80f940ae3669f641bdbc6b0ab28646a66a497/tests/13-tests.md) | All four calls rejected | No |
+
+The [SDK derivation code](https://github.com/cashubtc/cashu-ts/blob/846cc46f270d6bf601f0facaa059ca061cde328f/src/crypto/client/NUT09.ts#L12-L55) implements the [legacy V1/V2 specification](https://github.com/cashubtc/nuts/blob/fcf80f940ae3669f641bdbc6b0ab28646a66a497/legacy/13.md). Do not silently fall back to random outputs for an unsupported keyset. Before enabling another mint, verify its actual keysets, restoration support and recovery of historical keys.
+
+## Chrome regtest evidence
+
+The probe loaded Satstreamr's Vite SDK module in four isolated Chrome contexts. It used a fresh, disposable 64-byte seed in memory, not a phrase-entry UI. No original proofs, counter metadata or browser storage were passed between contexts. The mint URL was known. The probe used SDK calls, not the current Satstreamr deposit UI.
+
+| Context | Action | Observed result |
+| --- | --- | --- |
+| 1 | Pay a 16-sat verification Lightning invoice and issue with counter 0 | One 16-sat proof |
+| 2 | Same seed, `restore(0, 10, { keysetId })` and state check | One unspent 16-sat proof, last counter 0 |
+| 2 | Spend that restored proof in a real swap with deterministic outputs starting at 1 | Four signatures worth 15 sats, 1 sat fee |
+| 3 | Same seed, `batchRestore(300, 100, 0, keysetId)` then `checkProofsStates()` | Five proofs, last counter 4. 16 sats spent, 15 sats unspent |
+| 4 | Different seed, scan counters 0–9 | No proofs |
+
+**Do not count restored signatures as balance.** The [SDK scan](https://github.com/cashubtc/cashu-ts/blob/846cc46f270d6bf601f0facaa059ca061cde328f/src/CashuWallet.ts#L899-L975) returns spent proofs too. Filter by [state](https://github.com/cashubtc/cashu-ts/blob/846cc46f270d6bf601f0facaa059ca061cde328f/src/CashuWallet.ts#L1416) and reconcile with outgoing reservations. Even `UNSPENT` does not prove exclusive ownership of a token already delivered to a peer.
+
+## Integration requirements
+
+1. [Wallet construction](../frontend/src/lib/cashu-wallet.ts) does not pass `bip39seed`. A seed alone is insufficient: [deposits](../frontend/src/lib/deposit.ts), [preparation](../frontend/src/lib/wallet-preparation.ts), [incoming receipts](../frontend/src/payments/cashu-receipt.ts) and [withdrawal change](../frontend/src/lib/withdrawal.ts) explicitly create random outputs. Use the SDK's [deterministic output factories](https://github.com/cashubtc/cashu-ts/blob/846cc46f270d6bf601f0facaa059ca061cde328f/src/model/OutputData.ts#L199-L235) at all four boundaries. Verify blank change outputs separately.
+2. Persist per-mint/keyset counter reservations with recovery plans before submission. Retries must reuse the same plan. Track unused ranges: the default scan stops after three empty batches of 100 and can miss later signatures after a large gap. Treat last counter 0 as valid. The tab lock does not coordinate different devices.
+3. Keep the original mint identity, keysets, pending quotes, delivered tokens, receipt records and counter metadata in a protected backup. A mnemonic alone cannot reconstruct them. Do not blindly import an old journal or make unknown reservations spendable. See [payment recovery](payment-recovery.md).
+4. Existing random proofs are not retroactively derived from a new seed. Back them up before any optional, fee-bearing migration. Test interrupted migration, multiple keysets, concurrent devices and recovery on the intended production mint before rollout.
