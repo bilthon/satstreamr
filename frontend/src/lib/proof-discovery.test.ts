@@ -1,0 +1,99 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import { generateMnemonic } from '@scure/bip39';
+import { wordlist } from '@scure/bip39/wordlists/english.js';
+import { discoverProofs } from './proof-discovery.js';
+
+const active = '0011111111111111';
+const retired = '0022222222222222';
+const phrase = generateMnemonic(wordlist, 128);
+const sdk = vi.hoisted(() => ({ keysets: vi.fn(), restore: vi.fn(), states: vi.fn(), mint: vi.fn() }));
+vi.mock('./config.js', () => ({ getMintUrl: sdk.mint }));
+vi.mock('@cashu/cashu-ts', () => ({
+  CashuMint: class {
+    getKeySets = sdk.keysets;
+    restore = sdk.restore;
+    async getKeys(id: string) { return { keysets: [{ id, unit: 'sat', keys: { 1: 'key' } }] }; }
+  },
+  CashuWallet: class {
+    constructor(public mint: unknown) {}
+    checkProofsStates = sdk.states;
+  },
+  OutputData: class {
+    static createDeterministicData(_: number, __: Uint8Array, start: number, keys: { id: string }, split: number[]) {
+      return split.map((_, i) => ({
+        blindedMessage: { B_: String(start + i), amount: 0, id: keys.id },
+        toProof: () => ({ id: keys.id, amount: 1 }),
+      }));
+    }
+  },
+}));
+
+const empty = { outputs: [], signatures: [] };
+function reply(id: string, ...indices: number[]) {
+  return {
+    outputs: indices.map(i => ({ B_: String(i), id, amount: 1 })),
+    signatures: indices.map(() => ({ id, amount: 1 })),
+  };
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  sdk.mint.mockReturnValue('http://127.0.0.1:13338');
+  sdk.keysets.mockResolvedValue({ keysets: [
+    { id: active, active: true, unit: 'sat' }, { id: retired, active: false, unit: 'sat' }, { id: 'other', unit: 'usd' },
+  ] });
+  sdk.restore.mockResolvedValue(empty);
+});
+
+it('searches past three empty batches, matches out-of-order signatures and includes retired counter zero', async () => {
+  sdk.restore.mockResolvedValueOnce(empty).mockResolvedValueOnce(empty).mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce(reply(active, 302, 300)).mockResolvedValueOnce(reply(retired, 0));
+  sdk.states.mockResolvedValueOnce([{ state: 'PENDING' }, { state: 'SPENT' }]).mockResolvedValueOnce([{ state: 'UNSPENT' }]);
+  const result = await discoverProofs(phrase, { start: 0, count: 303 });
+  expect(result.keysets).toEqual([active, retired]);
+  expect(result.findings.map(f => [f.counter, f.state])).toEqual([[302, 'PENDING'], [300, 'SPENT'], [0, 'UNSPENT']]);
+  expect(sdk.restore).toHaveBeenCalledTimes(8);
+});
+
+it('can extend coverage without treating an empty range as proof of zero funds', async () => {
+  const result = await discoverProofs(phrase, { start: 1200, count: 2 });
+  expect(result).toMatchObject({ start: 1200, endExclusive: 1202, findings: [] });
+  expect(sdk.restore.mock.calls[0]?.[0].outputs.map((o: { B_: string }) => o.B_)).toEqual(['1200', '1201']);
+  expect(sdk.states).not.toHaveBeenCalled();
+});
+
+it.each([
+  reply(active, 0, 0), reply(active, 99), reply(retired, 0), { ...reply(active, 0), signatures: [] },
+  { ...reply(active, 0), signatures: [{ id: active, amount: 2 }] },
+])('rejects mismatched or duplicate restoration data %#', async response => {
+  sdk.restore.mockResolvedValueOnce(response);
+  await expect(discoverProofs(phrase, { start: 0, count: 2 })).rejects.toThrow('incomplete');
+  expect(sdk.states).not.toHaveBeenCalled();
+});
+
+it.each([{ states: [] }, { states: [{ state: 'UNKNOWN' }] }])('rejects missing or unknown proof states %#', async ({ states }) => {
+  sdk.restore.mockResolvedValueOnce(reply(active, 0));
+  sdk.states.mockResolvedValueOnce(states);
+  await expect(discoverProofs(phrase)).rejects.toThrow('incomplete');
+});
+
+it('discards partial results and masks SDK errors before an independent retry', async () => {
+  sdk.restore.mockResolvedValueOnce(reply(active, 0)).mockRejectedValueOnce(new Error('sensitive response'));
+  sdk.states.mockResolvedValueOnce([{ state: 'UNSPENT' }]);
+  await expect(discoverProofs(phrase)).rejects.toThrow(/^Discovery incomplete\. Check the mint and retry\.$/);
+  expect((await discoverProofs(phrase)).findings).toEqual([]);
+});
+
+it('rejects invalid words, invalid ranges and other mints before network access', async () => {
+  await expect(discoverProofs('invalid')).rejects.toThrow('phrase');
+  await expect(discoverProofs(phrase, { start: 2 ** 31 - 1, count: 2 })).rejects.toThrow('range');
+  sdk.mint.mockReturnValue('https://other.invalid');
+  await expect(discoverProofs(phrase)).rejects.toThrow('Verification only');
+  expect(sdk.keysets).not.toHaveBeenCalled();
+});
+
+it('does not omit unsupported historical sat keysets', async () => {
+  sdk.keysets.mockResolvedValue({ keysets: [{ id: '02' + 'aa'.repeat(32), unit: 'sat', active: false }] });
+  await expect(discoverProofs(phrase)).rejects.toThrow('incomplete');
+  expect(sdk.restore).not.toHaveBeenCalled();
+});
