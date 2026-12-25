@@ -7,12 +7,16 @@ import { requireWalletOwner } from './wallet-ownership.js';
 type Request = { amount: number } | { ordered: number[] } | { blanks: number };
 let unlocked: { seed: Uint8Array; id: string } | undefined;
 
+export async function seedFingerprint(seed: Uint8Array) {
+  const hash = await crypto.subtle.digest('SHA-256', new Uint8Array(seed));
+  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+}
+
 // Verification harness only. Never enroll an existing wallet or infer first use on reload.
 export async function withVerificationSeed<T>(seed: Uint8Array, mode: 'create' | 'resume', run: () => Promise<T>): Promise<T> {
   const mint = getMintUrl();
   if (!import.meta.env.DEV || mint !== 'http://127.0.0.1:13338' || seed.length !== 64) throw new Error('Verification only');
-  const hash = await crypto.subtle.digest('SHA-256', new Uint8Array(seed));
-  const id = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+  const id = await seedFingerprint(seed);
   requireWalletOwner();
   if (unlocked) throw new Error('Wallet already unlocked');
   if (mode === 'create') initializeDerivation({ mint, seedId: id, next: {} });

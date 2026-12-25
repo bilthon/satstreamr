@@ -60,6 +60,18 @@ The source deposited 1,000 sats, prepared and sent two 2-sat payments, received 
 
 The returned findings contain sensitive bearer proofs. Do not log or persist them as diagnostics. The verification harness never credits them. `UNSPENT` does not exclude an already delivered token. Neither the scan boundary nor the last signed counter authorizes new output allocation. The source device may still have a usable copy.
 
+## Reconciliation with the original wallet (regtest only)
+
+[Reconciliation](../frontend/src/lib/proof-reconciliation.ts) returns aggregate amounts for one search window, not the wallet balance. On a clean profile every unspent proof is **unverified**. The words cannot distinguish a token held by the user from one already delivered to a streamer. No journal is created and no counters are inferred.
+
+With the original version 2 journal, the scan must match its mint, seed fingerprint and reserved counter bounds. Already credited proofs are counted once. Outgoing tokens, preparation and withdrawal reservations and pending receipt outputs stay held. Spent and pending proofs are never credited. A status check does not acknowledge a streaming payment.
+
+The only new credit path is a pending local deposit. The original quote must be `ISSUED` and every planned output must match an unspent, unreserved discovery in the same window by blinded message, keyset, amount and secret. A partial match, including a plan straddling windows, is insufficient. One journal write credits the deposit and removes the quote. A changed journal or lost tab ownership aborts reconciliation. The scan never issues, swaps, melts or advances counters.
+
+Run `cd e2e && npx playwright test tests/deterministic-outputs.spec.ts -g 'reconciliation credits|delivered but'`. One test discards a successful 100-sat issuance response and reconciles twice. The other blocks the streamer before a swap: the viewer has 97 sats available and 2 held, while a clean profile sees 99 unverified sats. After the streamer claims the payment, the viewer still has 97 sats.
+
+This assumes one intact current journal and no concurrent device. A seed fingerprint cannot authenticate a backup or detect rollback. Do not import a saved journal into this path. Clean-profile spending, cross-device handoff and stale-backup handling remain unresolved.
+
 ## Integration requirements
 
 1. Design enrollment and unlocking for users before enabling deterministic outputs outside the harness. Verify the production mint and historical keysets.
