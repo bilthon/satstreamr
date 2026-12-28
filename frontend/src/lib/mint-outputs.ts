@@ -1,6 +1,6 @@
-import { OutputData, type CashuMint, type MintKeys, type Proof, type SerializedBlindedSignature } from '@cashu/cashu-ts';
+import { CashuWallet, OutputData, type CashuMint, type MintKeys, type Proof, type SerializedBlindedSignature } from '@cashu/cashu-ts';
 import { requireWalletOwner } from './wallet-ownership.js';
-import type { ClaimPlan } from './payment-journal.js';
+import { readWalletJournal, writeWalletJournal, type ClaimPlan, type WalletJournal } from './payment-journal.js';
 
 export async function mintRequest<T>(operation: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -26,22 +26,51 @@ export function unblind(plan: ClaimPlan, signatures: SerializedBlindedSignature[
   });
 }
 
-export async function restoreOutputs(mint: CashuMint, plan: ClaimPlan): Promise<Proof[] | null> {
+export async function restoreOutputs(mint: CashuMint, plan: ClaimPlan, inputs: Proof[]): Promise<Proof[] | null> {
+  if (plan.conflict) throw new Error('Output already signed for another operation');
   const outputs = plan.outputs.map(output => output.message);
   const restored = await mintRequest(mint.restore({ outputs }));
   if (!restored.outputs.length && !restored.signatures.length) return null;
   if (restored.outputs.length !== outputs.length || restored.signatures.length !== outputs.length) throw new Error('Incomplete mint restoration');
   const byMessage = new Map(restored.outputs.map((output, index) => [output.B_, restored.signatures[index]]));
-  return unblind(plan, outputs.map(output => {
+  const proofs = unblind(plan, outputs.map(output => {
     const signature = byMessage.get(output.B_);
     if (!signature) throw new Error('Missing restored signature');
     return signature;
   }));
+  // NUT-09 identifies outputs, not which operation produced them.
+  const wallet = new CashuWallet(mint, { unit: 'sat' });
+  const states = await mintRequest(wallet.checkProofsStates([...inputs, ...proofs]));
+  if (states.length !== inputs.length + proofs.length
+    || states.some(({ state }, i) => state !== (i < inputs.length ? 'SPENT' : 'UNSPENT'))) {
+    throw new Error('Restored proofs do not confirm settlement');
+  }
+  return proofs;
 }
 
-export async function swapOutputs(mint: CashuMint, plan: ClaimPlan, inputs: Proof[]): Promise<Proof[]> {
+type CurrentPlan = (journal: WalletJournal) => ClaimPlan | null | undefined;
+
+export async function submitOutputs<T>(plan: ClaimPlan, current: CurrentPlan, submit: () => Promise<T>): Promise<T> {
   requireWalletOwner();
-  const result = await mintRequest(mint.swap({
+  if (plan.conflict) throw new Error('Output already signed for another operation');
+  try {
+    return await mintRequest(submit());
+  } catch (error) {
+    // A later ISSUED quote or SPENT input must not revive an explicitly rejected plan.
+    if (error instanceof Error && 'code' in error && error.code === 11003) {
+      const journal = readWalletJournal();
+      const saved = current(journal);
+      if (saved && saved.outputs[0]?.message.B_ === plan.outputs[0]?.message.B_) {
+        saved.conflict = true;
+        writeWalletJournal(journal);
+      }
+    }
+    throw error;
+  }
+}
+
+export async function swapOutputs(mint: CashuMint, plan: ClaimPlan, inputs: Proof[], current: CurrentPlan): Promise<Proof[]> {
+  const result = await submitOutputs(plan, current, () => mint.swap({
     inputs: inputs.map(({ amount, id, C, secret }) => ({ amount, id, C, secret })),
     outputs: plan.outputs.map(output => output.message),
   }));

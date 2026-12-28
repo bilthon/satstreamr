@@ -27,15 +27,15 @@ export async function settlePreparation(wallet: CashuWallet, pending: PendingPre
   const id = plan.outputs[0]?.message.B_;
   let proofs: Proof[];
   try {
-    const restored = recover ? await restoreOutputs(client, plan) : null;
+    const restored = recover ? await restoreOutputs(client, plan, inputs) : null;
     if (recover && !restored) {
       const states = await mintRequest(wallet.checkProofsStates(inputs));
       if (states.length !== inputs.length || states.some(state => state.state !== 'UNSPENT')) throw new Error(PREPARATION_PENDING);
       if (readWalletJournal().preparation?.plan.outputs[0]?.message.B_ !== id) throw new Error(PREPARATION_PENDING);
     }
-    proofs = restored ?? await swapOutputs(client, plan, inputs);
+    proofs = restored ?? await swapOutputs(client, plan, inputs, journal => journal.preparation?.plan);
     updateWallet(journal => {
-      if (journal.preparation?.plan.outputs[0]?.message.B_ !== id) throw new Error(PREPARATION_PENDING);
+      if (journal.preparation?.plan.conflict || journal.preparation?.plan.outputs[0]?.message.B_ !== id) throw new Error(PREPARATION_PENDING);
       journal.proofs.push(...proofs);
       delete journal.preparation;
     });

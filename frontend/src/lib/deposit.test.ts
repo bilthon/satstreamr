@@ -5,9 +5,10 @@ import { readWalletJournal } from './payment-journal.js';
 
 vi.mock('./wallet-ownership.js', () => ({ requireWalletOwner: vi.fn() }));
 
-const sdk = vi.hoisted(() => ({ mint: vi.fn(), restore: vi.fn() }));
+const sdk = vi.hoisted(() => ({ mint: vi.fn(), restore: vi.fn(), states: vi.fn() }));
 vi.mock('@cashu/cashu-ts', () => ({
   CashuMint: class { mint = sdk.mint; restore = sdk.restore; },
+  CashuWallet: class { checkProofsStates = sdk.states; },
   OutputData: class {
     constructor(public blindedMessage: { amount: number; id: string; B_: string }, public blindingFactor: bigint, public secret: Uint8Array) {}
     static createRandomData(amount: number) {
@@ -41,6 +42,7 @@ beforeEach(() => {
   });
   vi.stubGlobal('fetch', fetchMock.mockReset());
   status('PAID');
+  sdk.states.mockReset().mockResolvedValue([{ state: 'UNSPENT' }]);
   sdk.mint.mockReset().mockResolvedValue({ signatures });
   sdk.restore.mockReset().mockResolvedValue({ outputs: [], signatures: [] });
 });
@@ -89,6 +91,7 @@ it('retains recovery data after an issuance timeout and ignores late results', a
   await attempt;
   expect(getBalance()).toBe(0);
   sdk.restore.mockResolvedValue({ outputs: savedOutputs(), signatures });
+  status('ISSUED');
   await recoverDeposits();
   finish({ signatures });
   await vi.advanceTimersByTimeAsync(1);
@@ -133,6 +136,31 @@ it.each(['lost response', 'local credit failure'])('restores an issued deposit a
   expect(getBalance()).toBe(8);
   expect(sdk.mint).toHaveBeenCalledOnce();
   expect(sdk.restore).toHaveBeenCalledOnce();
+});
+it.each([
+  ['PAID', 'UNSPENT'], ['ISSUED', 'SPENT'], ['ISSUED', 'PENDING'], ['ISSUED', 'missing'],
+])('does not credit a matching signature with quote %s and proof %s', async (quote, state) => {
+  await invoice();
+  sdk.mint.mockRejectedValueOnce(new Error('lost reply'));
+  await recoverDeposits();
+  const before = readWalletJournal();
+  sdk.restore.mockResolvedValue({ outputs: savedOutputs(), signatures });
+  sdk.states.mockResolvedValue(state === 'missing' ? [] : [{ state }]);
+  status(quote);
+  await recoverDeposits();
+  expect(readWalletJournal()).toEqual(before);
+  expect(sdk.mint).toHaveBeenCalledOnce();
+});
+it('remembers an explicit duplicate output even if a different plan later issues the quote', async () => {
+  await invoice();
+  sdk.mint.mockRejectedValueOnce(Object.assign(new Error(), { code: 11003 }));
+  await recoverDeposits();
+  sdk.restore.mockResolvedValue({ outputs: savedOutputs(), signatures });
+  status('ISSUED');
+  await recoverDeposits();
+  expect(getBalance()).toBe(0);
+  expect(readWalletJournal().deposits).toHaveLength(1);
+  expect(sdk.mint).toHaveBeenCalledOnce();
 });
 it('reuses the saved outputs only while the quote is paid and not issued', async () => {
   await invoice();

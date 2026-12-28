@@ -3,6 +3,7 @@ import type { MintKeys, Proof, SerializedBlindedMessage } from '@cashu/cashu-ts'
 import { requireWalletOwner } from './wallet-ownership.js';
 
 export interface ClaimPlan {
+  conflict?: true;
   keys: MintKeys;
   outputs: { message: SerializedBlindedMessage; factor: string; secret: number[] }[];
 }
@@ -72,7 +73,8 @@ function proof(value: unknown): value is Proof {
     && (value.dleq === undefined || (object(value.dleq) && typeof value.dleq.e === 'string' && typeof value.dleq.s === 'string' && (value.dleq.r === undefined || typeof value.dleq.r === 'string')));
 }
 function plan(value: unknown, blank = false): value is ClaimPlan {
-  return object(value) && object(value.keys) && typeof value.keys.id === 'string' && typeof value.keys.unit === 'string'
+  return object(value) && (value.conflict === undefined || value.conflict === true)
+    && object(value.keys) && typeof value.keys.id === 'string' && typeof value.keys.unit === 'string'
     && strings(value.keys.keys) && Array.isArray(value.outputs) && value.outputs.length > 0 && value.outputs.every(output =>
       object(output) && object(output.message) && natural(output.message.amount) && (blank ? output.message.amount === 0 : output.message.amount > 0)
       && typeof output.message.id === 'string' && typeof output.message.B_ === 'string'

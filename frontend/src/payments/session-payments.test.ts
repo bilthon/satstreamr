@@ -140,6 +140,7 @@ describe('wallet reconciliation without a room', () => {
     const pending = Object.values(readWalletJournal().receipts)[0];
     if (pending?.kind !== 'pending' || !pending.plan) throw new Error('Missing recovery plan');
     sdk.restore.mockResolvedValue({ outputs: pending.plan.outputs.map(o => o.message), signatures: [{ amount: 9, id: 'key' }] });
+    sdk.states.mockResolvedValue([{ state: 'SPENT' }, { state: 'UNSPENT' }]);
     vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('private-error'); });
     const failed = await checkStreamPayments();
     expect(failed[0]?.status).toBe('unresolved');
@@ -232,7 +233,7 @@ describe('session receiver', () => {
       outputs: pending.plan.outputs.map(output => output.message),
       signatures: [{ amount: 9, id: 'key', C_: 'signature' }],
     });
-    sdk.states.mockResolvedValue([{ state: 'SPENT' }]);
+    sdk.states.mockResolvedValue([{ state: 'SPENT' }, { state: 'UNSPENT' }]);
     const resumed = setup();
     await resumed.receiver.receive(0, 'token');
     expect(resumed.sent).toEqual([{ type: 'payment_ack', chunkId: 0 }]);
@@ -248,6 +249,20 @@ describe('session receiver', () => {
     expect(sdk.restore).toHaveBeenCalledTimes(1);
   });
 
+  it('does not acknowledge an old signature while the incoming token remains unspent', async () => {
+    sdk.claim.mockRejectedValueOnce(new Error('lost reply'));
+    await setup().receiver.receive(0, 'token');
+    const pending = Object.values(readWalletJournal().receipts)[0];
+    if (pending?.kind !== 'pending' || !pending.plan) throw new Error('Missing recovery plan');
+    sdk.restore.mockResolvedValue({ outputs: pending.plan.outputs.map(o => o.message), signatures: [{ amount: 9, id: 'key' }] });
+    sdk.states.mockResolvedValue([{ state: 'UNSPENT' }, { state: 'UNSPENT' }]);
+    const resumed = setup();
+    await resumed.receiver.receive(0, 'token');
+    expect(resumed.sent.at(-1)?.type).toBe('payment_pending');
+    expect(getBalance()).toBe(0);
+    expect(sdk.claim).toHaveBeenCalledOnce();
+  });
+
   it('times out a hung swap without abandoning its saved recovery outputs', async () => {
     vi.useFakeTimers();
     const s = setup();
@@ -259,6 +274,7 @@ describe('session receiver', () => {
     const pending = Object.values(readWalletJournal().receipts)[0];
     if (pending?.kind !== 'pending' || !pending.plan) throw new Error('Missing recovery plan');
     sdk.restore.mockResolvedValue({ outputs: pending.plan.outputs.map(output => output.message), signatures: [{ amount: 9, id: 'key', C_: 'signature' }] });
+    sdk.states.mockResolvedValue([{ state: 'SPENT' }, { state: 'UNSPENT' }]);
     await s.receiver.receive(0, 'token');
     expect(getBalance()).toBe(9);
     expect(s.sent.at(-1)?.type).toBe('payment_ack');
@@ -291,6 +307,7 @@ describe('session receiver', () => {
     const pending = Object.values(readWalletJournal().receipts)[0];
     if (pending?.kind !== 'pending' || !pending.plan) throw new Error('Missing recovery plan');
     write.mockRestore();
+    sdk.states.mockResolvedValue([{ state: 'SPENT' }, { state: 'UNSPENT' }]);
     sdk.restore.mockResolvedValue({ outputs: pending.plan.outputs.map(output => output.message), signatures: [{ amount: 9, id: 'key', C_: 'signature' }] });
     const resumed = setup();
     await resumed.receiver.receive(0, 'token');
