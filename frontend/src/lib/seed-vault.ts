@@ -30,6 +30,29 @@ async function localKey(password: string, salt: Uint8Array<ArrayBuffer>) {
   );
 }
 
+/** Encrypts now so the caller can store the result synchronously with other records. */
+export async function sealPhrase(phrase: string, password: string) {
+  if (password.trim().length < 12) throw new Error('Use at least 12 characters.');
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await localKey(password, salt);
+  const entropy = mnemonicToEntropy(phrase, wordlist);
+  try {
+    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: binding }, key, entropy);
+    const payload = btoa(String.fromCharCode(...salt, ...iv, ...new Uint8Array(ciphertext)));
+    return {
+      store() {
+        requireWalletOwner();
+        if (localStorage.getItem(storageKey) !== null) throw new Error('Vault exists');
+        localStorage.setItem(storageKey, `v1:${payload}`);
+      },
+      discard() {
+        if (localStorage.getItem(storageKey) === `v1:${payload}`) localStorage.removeItem(storageKey);
+      },
+    };
+  } finally { entropy.fill(0); }
+}
+
 export function createSeedDraft() {
   requireWalletOwner();
   if (vaultStatus() !== 'empty') throw new Error('Cannot create a new phrase.');
@@ -39,19 +62,11 @@ export function createSeedDraft() {
     async save(confirmation: string, password: string, signal: AbortSignal): Promise<void> {
       if (confirmation.trim().split(/\s+/).join(' ') !== phrase) throw new Error('Words do not match. Check the order.');
       if (password.trim().length < 12) throw new Error('Use at least 12 characters.');
-      const salt = crypto.getRandomValues(new Uint8Array(16));
-      const iv = crypto.getRandomValues(new Uint8Array(12));
-      const key = await localKey(password, salt);
-      const entropy = mnemonicToEntropy(phrase, wordlist);
       try {
-        const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: binding }, key, entropy);
-        const payload = btoa(String.fromCharCode(...salt, ...iv, ...new Uint8Array(ciphertext)));
+        const vault = await sealPhrase(phrase, password);
         signal.throwIfAborted();
-        requireWalletOwner();
-        if (localStorage.getItem(storageKey) !== null) throw new Error('Vault exists');
-        localStorage.setItem(storageKey, `v1:${payload}`);
+        vault.store();
       } catch { throw new Error('Phrase not saved. Check wallet access and browser storage.'); }
-      finally { entropy.fill(0); }
     },
   };
 }

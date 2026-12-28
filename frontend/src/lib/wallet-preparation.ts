@@ -27,6 +27,17 @@ export async function settlePreparation(wallet: CashuWallet, pending: PendingPre
   const id = plan.outputs[0]?.message.B_;
   let proofs: Proof[];
   try {
+    if (recover && plan.conflict) {
+      // The mint can never sign this plan, so unspent inputs are safe to release.
+      const states = await mintRequest(wallet.checkProofsStates(inputs));
+      if (states.length !== inputs.length || states.some(state => state.state !== 'UNSPENT')) throw new Error(PREPARATION_PENDING);
+      updateWallet(journal => {
+        if (!journal.preparation?.plan.conflict || journal.preparation.plan.outputs[0]?.message.B_ !== id) throw new Error(PREPARATION_PENDING);
+        journal.proofs.push(...inputs);
+        delete journal.preparation;
+      });
+      return inputs;
+    }
     const restored = recover ? await restoreOutputs(client, plan, inputs) : null;
     if (recover && !restored) {
       const states = await mintRequest(wallet.checkProofsStates(inputs));

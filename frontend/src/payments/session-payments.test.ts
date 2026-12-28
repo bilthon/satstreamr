@@ -263,6 +263,17 @@ describe('session receiver', () => {
     expect(sdk.claim).toHaveBeenCalledOnce();
   });
 
+  it('claims an unspent token with new outputs after the mint rejects reused ones', async () => {
+    sdk.claim.mockRejectedValueOnce(Object.assign(new Error(), { code: 11003 }));
+    const s = setup();
+    await s.receiver.receive(0, 'token');
+    expect(getBalance()).toBe(0);
+    await s.receiver.receive(0, 'token');
+    expect(getBalance()).toBe(9);
+    expect(s.sent.at(-1)?.type).toBe('payment_ack');
+    expect(sdk.claim).toHaveBeenCalledTimes(2);
+  });
+
   it('times out a hung swap without abandoning its saved recovery outputs', async () => {
     vi.useFakeTimers();
     const s = setup();

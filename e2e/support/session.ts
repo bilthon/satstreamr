@@ -1,8 +1,8 @@
 import { expect, type Page } from '@playwright/test';
 import { payInvoice } from './stack';
 
-export async function fundViewer(viewer: Page, amount = 100) {
-  await expect(viewer.locator('#bar-balance')).toHaveText('0 S');
+export async function fundViewer(viewer: Page, amount = 100, balance = 0) {
+  await expect(viewer.locator('#bar-balance')).toHaveText(`${balance.toLocaleString('en-US')} S`);
   await viewer.locator('#wallet-btn').click();
   await viewer.getByRole('button', { name: 'Deposit', exact: true }).click();
   await viewer.getByLabel('Amount to deposit').fill(String(amount));
@@ -16,7 +16,7 @@ export async function fundViewer(viewer: Page, amount = 100) {
   await expect(viewer.locator('#dep-paid')).toContainText(`Received ${amount.toLocaleString('en-US')} S`);
   await expect.poll(async () => Number(
     (await viewer.locator('#bar-balance').innerText()).replace(/\D/g, ''),
-  )).toBe(amount);
+  )).toBe(balance + amount);
   await viewer.locator('#wallet-close-btn').click();
   return { invoice, payment };
 }

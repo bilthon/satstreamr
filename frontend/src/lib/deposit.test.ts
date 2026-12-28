@@ -153,14 +153,14 @@ it.each([
 });
 it('remembers an explicit duplicate output even if a different plan later issues the quote', async () => {
   await invoice();
-  sdk.mint.mockRejectedValueOnce(Object.assign(new Error(), { code: 11003 }));
+  sdk.mint.mockRejectedValue(Object.assign(new Error(), { code: 11003 }));
   await recoverDeposits();
   sdk.restore.mockResolvedValue({ outputs: savedOutputs(), signatures });
   status('ISSUED');
   await recoverDeposits();
   expect(getBalance()).toBe(0);
   expect(readWalletJournal().deposits).toHaveLength(1);
-  expect(sdk.mint).toHaveBeenCalledOnce();
+  expect(sdk.mint).toHaveBeenCalledTimes(3);
 });
 it('reuses the saved outputs only while the quote is paid and not issued', async () => {
   await invoice();
@@ -195,4 +195,20 @@ it('does not send saved quotes or outputs to another mint', async () => {
   expect(fetchMock).not.toHaveBeenCalled();
   expect(sdk.mint).not.toHaveBeenCalled();
   expect(sdk.restore).not.toHaveBeenCalled();
+});
+it('issues a paid deposit with new outputs after the mint rejects reused ones', async () => {
+  await invoice();
+  sdk.mint.mockRejectedValueOnce(Object.assign(new Error(), { code: 11003 }));
+  await mintProofsFromQuote('quote', 8);
+  expect(getBalance()).toBe(8);
+  expect(sdk.mint).toHaveBeenCalledTimes(2);
+  expect(sdk.mint.mock.calls[1]![0].outputs[0].B_).not.toBe(sdk.mint.mock.calls[0]![0].outputs[0].B_);
+  expect(sdk.mint.mock.calls[1]![0].quote).toBe('quote');
+});
+it('stops after repeated collisions and keeps the quote', async () => {
+  await invoice();
+  sdk.mint.mockRejectedValue(Object.assign(new Error(), { code: 11003 }));
+  await recoverDeposits();
+  expect(sdk.mint).toHaveBeenCalledTimes(3);
+  expect(readWalletJournal().deposits).toHaveLength(1);
 });

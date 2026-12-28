@@ -46,8 +46,19 @@ NUT-09 identifies outputs, not the operation that produced them. Before creditin
 
 Otherwise the operation stays pending with its recovery data. Rerunning the experiment gave 0 incorrect recoveries out of 4 (previously 3), with a zero balance and the pending record kept after reload.
 
+## Resolving a conflict
+
+An output that is already signed can never be signed again, so a plan rejected with code 11003 cannot complete later. Satstreamr therefore replaces it safely:
+
+- Deposits: if the quote is still `PAID`, issue it with new counters, up to three attempts per check.
+- Preparation: if every input is still `UNSPENT`, release the inputs back to the balance.
+- Incoming receipts: if every input is still `UNSPENT`, claim the token with new counters on the next retry.
+
+A timeout or any other error never replaces a plan.
+
+The experiment now checks this behavior: deposits receive their own amount in unspent proofs and the rejected swap returns its 17 sats. The table above predates it. The separate SDK control was removed because the app now performs that step.
+
 ## Remaining limits
 
-- A conflicted operation stays pending indefinitely. The SDK control shows a paid quote can be issued with new outputs, but the app does not do this yet. It needs a rule for replacing outputs only after an explicit rejection.
 - If the code 11003 reply itself is lost, no conflict is saved. The quote, input and proof state checks still apply.
 - Withdrawal change was not tested with a reused counter.

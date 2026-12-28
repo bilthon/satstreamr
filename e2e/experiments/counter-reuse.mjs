@@ -112,8 +112,8 @@ async function run(kind, amount, spendFirst = false) {
   record.afterRecovery = await b.evaluate(async ({ swap, amount }) => {
     let outcome = 'accepted';
     try {
-      if (swap) await settlePreparation(wallet, pendingSwap, true);
-      else await mintProofsFromQuote(terms.quote, amount);
+      if (swap) await settlePreparation(wallet, readWalletJournal().preparation, true);
+      else if (readWalletJournal().deposits?.length) await mintProofsFromQuote(terms.quote, amount);
     } catch { outcome = 'pending'; }
     const prior = (await restore(0))[0];
     const journal = readWalletJournal();
@@ -122,17 +122,6 @@ async function run(kind, amount, spendFirst = false) {
       pending: swap ? !!journal.preparation : !!journal.deposits?.length,
       ...(swap ? { states: await states(inputsForSwap) } : { quote: (await wallet.checkMintQuote(terms.quote)).state }) };
   }, { swap, amount });
-  if (!swap && record.afterRecovery.quote === 'PAID' && record.second.http >= 400) {
-    phase = `${kind}: same paid quote with fresh output`;
-    // Independent SDK control only. Never replace a pending plan in the application.
-    record.control = await observe(b, '/v1/mint/bolt11', () => b.evaluate(async amount => {
-      try {
-        const proofs = await wallet.mintProofs(amount, terms.quote, { counter: 1, keysetId: id });
-        return { quote: (await wallet.checkMintQuote(terms.quote)).state, states: await states(proofs),
-          amount: proofs.reduce((sum, p) => sum + p.amount, 0), distinct: proofs[0].secret !== (await restore(0))[0].secret };
-      } catch { return 'failed'; }
-    }, amount));
-  }
   phase = `${kind}: reload`;
   await b.reload();
   await b.locator('#wallet-btn').waitFor();
@@ -159,22 +148,18 @@ try {
   phase = 'save';
   await writeFile(`${dir}/result.json`, JSON.stringify(report, null, 2) + '\n');
   phase = 'validate mint behavior';
-  for (const sample of report.cases) {
-    assert.equal(sample.second.http, 400);
-    assert.equal(sample.second.code, 11003);
-    assert.equal(sample.beforeRecovery.balance, 0);
-    if (sample.kind === 'swap') {
-      assert.deepEqual(sample.inputs.before, ['UNSPENT', 'UNSPENT']);
-      assert.deepEqual(sample.beforeRecovery.states, sample.inputs.before);
-      assert.deepEqual(sample.afterRecovery.states, sample.inputs.before);
-    } else {
-      assert.equal(sample.beforeRecovery.quote, 'PAID');
-      assert.equal(sample.afterRecovery.quote, 'PAID');
-      assert.equal(sample.control.http, 200);
-      assert.deepEqual(sample.control.outcome, { quote: 'ISSUED', states: ['UNSPENT'], amount: sample.secondAmount, distinct: true });
-    }
+  for (const { kind, second, inputs, afterRecovery } of report.cases) {
+    assert.equal(second.http, 400);
+    assert.equal(second.code, 11003);
+    if (kind === 'swap') assert.deepEqual(afterRecovery.states, inputs.before);
+    else assert.equal(afterRecovery.quote, 'ISSUED');
   }
-  const unsafe = report.cases.filter(c => c.afterRecovery.matchesPrior || !c.afterRecovery.pending || c.reload.displayedSats !== 0);
+  // Deposits are issued with new outputs. A rejected swap releases its 17 sats of inputs.
+  const unsafe = report.cases.filter(({ kind, secondAmount, afterRecovery: r, reload }) => {
+    const expected = kind === 'swap' ? 17 : secondAmount;
+    return r.matchesPrior || r.pending || r.balance !== expected || reload.displayedSats !== expected
+      || r.creditedStates.some(state => state !== 'UNSPENT');
+  });
   console.log(`Mint checks passed. Incorrect recoveries: ${unsafe.length}/${report.cases.length}`);
   if (unsafe.length) process.exitCode = 2;
 } catch (error) {

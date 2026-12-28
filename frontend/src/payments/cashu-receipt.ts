@@ -24,7 +24,7 @@ export async function settleReceipt(key: string, token: string): Promise<{ amoun
   }
 
   const mint = new CashuMint(getMintUrl());
-  let plan: ClaimPlan | null = receipt.plan;
+  let plan: ClaimPlan | null = receipt.plan?.conflict ? null : receipt.plan;
   let proofs = plan ? await restoreOutputs(mint, plan, inputs) : null;
   if (!proofs) {
     const { wallet, mintKeys } = await mintRequest(buildWallet());
@@ -36,7 +36,7 @@ export async function settleReceipt(key: string, token: string): Promise<{ amoun
       const journal = readWalletJournal();
       const current = journal.receipts[key];
       if (current?.kind !== 'pending' || current.token !== token) throw new Error('Receipt changed');
-      current.plan ??= allocatePlan(journal, mintKeys, { amount });
+      if (!current.plan || current.plan.conflict) current.plan = allocatePlan(journal, mintKeys, { amount });
       plan = current.plan;
       writeWalletJournal(journal);
     }
