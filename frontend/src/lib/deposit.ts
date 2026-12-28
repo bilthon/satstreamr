@@ -52,7 +52,8 @@ async function settle(quote: string, amount: number): Promise<Proof[]> {
   const pending = readWalletJournal().deposits?.find(item => sameDeposit(item, quote));
   if (!pending || pending.amount !== amount) throw new Error(DEPOSIT_PENDING);
   const mint = new CashuMint(pending.mint);
-  let plan = pending.plan;
+  // A rejected plan can never be signed for this quote, so a still-paid quote may use new outputs.
+  let plan = pending.plan?.conflict ? null : pending.plan;
   let proofs = plan ? await restoreOutputs(mint, plan, []) : null;
   const status = await checkMintQuote(quote);
   if (proofs) {
@@ -63,7 +64,7 @@ async function settle(quote: string, amount: number): Promise<Proof[]> {
       const { mintKeys } = await mintRequest(buildWallet());
       plan = updateWallet(journal => {
         const current = journal.deposits?.find(item => sameDeposit(item, quote));
-        if (!current || current.plan || current.amount !== amount) throw new Error(DEPOSIT_PENDING);
+        if (!current || (current.plan && !current.plan.conflict) || current.amount !== amount) throw new Error(DEPOSIT_PENDING);
         current.plan = allocatePlan(journal, mintKeys, { amount });
         return current.plan;
       });
@@ -85,11 +86,22 @@ async function settle(quote: string, amount: number): Promise<Proof[]> {
   return received;
 }
 
+// Each rejected attempt moves past the counters it collided with.
+async function settleWithFreshOutputs(quote: string, amount: number): Promise<Proof[]> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await settle(quote, amount); }
+    catch (error) {
+      const pending = readWalletJournal().deposits?.find(item => sameDeposit(item, quote));
+      if (attempt === 3 || !pending?.plan?.conflict) throw error;
+    }
+  }
+}
+
 export function mintProofsFromQuote(quote: string, amount: number): Promise<Proof[]> {
   const key = JSON.stringify([getMintUrl(), quote, amount]);
   const running = settlements.get(key);
   if (running) return running;
-  const attempt = settle(quote, amount).catch(() => { throw new Error(DEPOSIT_PENDING); })
+  const attempt = settleWithFreshOutputs(quote, amount).catch(() => { throw new Error(DEPOSIT_PENDING); })
     .finally(() => settlements.delete(key));
   settlements.set(key, attempt);
   return attempt;

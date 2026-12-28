@@ -176,3 +176,12 @@ it('keeps partial or mismatched signatures pending without accepting a short tai
   expect(getChunkPlan().groups).toHaveLength(0);
   expect(sdk.swap).toHaveBeenCalledOnce();
 });
+it.each([['UNSPENT', 10], ['SPENT', 0], ['PENDING', 0]])('after a reused output is rejected, %s inputs leave %i sats available', async (state, balance) => {
+  sdk.swap.mockRejectedValueOnce(Object.assign(new Error(), { code: 11003 }));
+  await expect(preSplitProofs(3, 10)).rejects.toThrow('pending');
+  sdk.states.mockResolvedValue([{ state }]);
+  await recoverPreparation().catch(() => {});
+  expect(getBalance()).toBe(balance);
+  expect(readWalletJournal().preparation === undefined).toBe(balance > 0);
+  expect(sdk.swap).toHaveBeenCalledOnce();
+});

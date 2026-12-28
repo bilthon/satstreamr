@@ -138,11 +138,15 @@ export function readWalletJournal(): WalletJournal {
   throw new Error('Invalid wallet journal. Payments are disabled; stored funds have not been overwritten.');
 }
 
-export function initializeDerivation(state: DerivationState): void {
-  if (!import.meta.env.DEV || localStorage.getItem(STORAGE_KEY) !== null || !derivation(state)) {
+export function walletExists(): boolean {
+  return localStorage.getItem(STORAGE_KEY) !== null;
+}
+
+export function initializeDerivation(state: DerivationState, proofs: Proof[] = []): void {
+  if (!import.meta.env.DEV || walletExists() || !derivation(state)) {
     throw new Error('A fresh verification wallet is required');
   }
-  writeWalletJournal({ version: 2, proofs: [], receipts: {}, outgoing: {}, derivation: state });
+  writeWalletJournal({ version: 2, proofs, receipts: {}, outgoing: {}, derivation: state });
 }
 
 export function writeWalletJournal(journal: WalletJournal): void {

@@ -52,7 +52,7 @@ In regtest a 1,000-sat deposit used counters 0–5. An interrupted preparation r
 
 ## Read-only discovery from a clean profile
 
-Run `cd e2e && npx playwright test tests/deterministic-outputs.spec.ts -g 'discover mixed'` on the verification stack. Use disposable regtest funds and disable debug logging. The test transfers the 12 words in memory after closing the source context. It does not pass the original password, journal, proofs, cookies or counter bounds to the new profile. The app configuration supplies the mint URL.
+Run `cd e2e && npx playwright test tests/deterministic-outputs.spec.ts -g 'third'` on the verification stack. Use disposable regtest funds and disable debug logging. The test transfers the 12 words in memory after closing the source context. It does not pass the original password, journal, proofs, cookies or counter bounds to the new profile. The app configuration supplies the mint URL.
 
 [Discovery](../frontend/src/lib/proof-discovery.ts) asks the mint for all advertised sat keysets, including inactive ones. It starts each keyset at counter zero and stops after `gapLimit` consecutive unsigned counters (default 2,000), or at the counter space boundary. Every signature resets the gap, including spent and pending proofs. Requests contain at most 100 outputs. The returned `endExclusive` records coverage by keyset, not a safe allocation cursor. Callers can increase `{ gapLimit }` or explicitly inspect a fixed `{ start, count }` window of up to 1,200 counters. A gap as large as the chosen limit can hide later signatures. An unsupported keyset, interrupted request or inconsistent match fails the scan rather than reporting partial totals. A valid but unrelated phrase can return no matches.
 
@@ -61,6 +61,19 @@ Run the same test file with `-g 'old 1200'` to reproduce the previous cutoff. Af
 The source deposited 1,000 sats, prepared and sent two 2-sat payments, received 1 sat net, then withdrew 100 sats. With fees the wallet held 888 sats. The clean profile lost the first NUT-07 response and retried. Of 510 historical signatures, the unspent set matched the source by amount and sorted signature digest. Spent history totaled 1,156 sats across successive operations, not a net spend. Only aggregate counts, sums and equality flags go to the evidence file.
 
 The returned findings contain sensitive bearer proofs. Do not log or persist them as diagnostics. The verification harness never credits them. `UNSPENT` does not exclude an already delivered token. Neither the scan boundary nor the last signed counter authorizes new output allocation. The source device may still have a usable copy.
+
+## Restoring a wallet
+
+[`restoreWallet`](../frontend/src/lib/wallet-restore.ts) needs the 12 words, the mint URL and a new local password. It runs only on the verification stack and only into an empty wallet. There is no UI yet, and the mint must be the one the app is configured for.
+
+- Credits every `UNSPENT` proof, including a token already sent to a streamer who has not claimed it. Whoever spends it first gets it. This is an accepted risk for small streaming payments.
+- Reports `PENDING` proofs without crediting them. They are not tracked afterwards. If a pending withdrawal later fails, recovering them requires another restore into an empty wallet.
+- Resumes each keyset at its last signed counter plus one, counting spent and pending signatures. See [counter reuse](nut13-counter-reuse.md) for collisions with operations the old device left unfinished.
+- Saves nothing if the scan fails, finds no activity or storage fails.
+
+Stop using the old device after restoring. Two active copies of the same words can spend each other's proofs.
+
+`cd e2e && npx playwright test tests/deterministic-outputs.spec.ts -g 'third'` deposits, pays, receives and withdraws on one profile, restores and repeats all four on a second, then restores on a third. Proofs match exactly after each restore.
 
 ## Integration requirements
 
