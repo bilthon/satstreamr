@@ -25,7 +25,7 @@ export async function settleReceipt(key: string, token: string): Promise<{ amoun
 
   const mint = new CashuMint(getMintUrl());
   let plan: ClaimPlan | null = receipt.plan;
-  let proofs = plan ? await restoreOutputs(mint, plan) : null;
+  let proofs = plan ? await restoreOutputs(mint, plan, inputs) : null;
   if (!proofs) {
     const { wallet, mintKeys } = await mintRequest(buildWallet());
     const states = await mintRequest(wallet.checkProofsStates(inputs));
@@ -40,13 +40,19 @@ export async function settleReceipt(key: string, token: string): Promise<{ amoun
       plan = current.plan;
       writeWalletJournal(journal);
     }
-    proofs = await swapOutputs(mint, plan, inputs);
+    proofs = await swapOutputs(mint, plan, inputs, journal => {
+      const current = journal.receipts[key];
+      return current?.kind === 'pending' && current.token === token ? current.plan : null;
+    });
   }
   const amount = proofs.reduce((sum, proof) => sum + proof.amount, 0);
   const received = proofs;
   let newlyCredited = false;
   updateWallet(journal => {
-    if (journal.receipts[key]?.kind === 'credited') return;
+    const current = journal.receipts[key];
+    if (current?.kind === 'credited') return;
+    if (!current?.plan || current.token !== token || current.plan.conflict
+      || current.plan.outputs[0]?.message.B_ !== plan?.outputs[0]?.message.B_) throw new Error('Receipt changed');
     journal.proofs.push(...received);
     journal.receipts[key] = { kind: 'credited', token, amount };
     newlyCredited = true;

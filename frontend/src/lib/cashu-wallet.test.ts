@@ -96,6 +96,7 @@ it('does not reserve inputs if the fee would exceed the budget', async () => {
 it('uses the recovered balance for a full-wallet preparation after a lost response', async () => {
   sdk.swap.mockImplementationOnce(async ({ outputs }: { outputs: Message[] }) => {
     sdk.restore.mockResolvedValue({ outputs, signatures: signatures(outputs) });
+    sdk.states.mockResolvedValue([{ state: 'SPENT' }, ...outputs.map(() => ({ state: 'UNSPENT' }))]);
     throw new Error('offline');
   });
   await expect(preSplitProofs(2)).rejects.toThrow('pending');
@@ -124,6 +125,7 @@ it.each(['lost response', 'local write failure'])('restores the original outputs
     expect(getBalance()).toBe(0);
     const reversed = [...outputs].reverse();
     sdk.restore.mockResolvedValue({ outputs: reversed, signatures: signatures(reversed) });
+    sdk.states.mockResolvedValue([{ state: 'SPENT' }, ...outputs.map(() => ({ state: 'UNSPENT' }))]);
     if (failure === 'lost response') throw new Error('offline');
     vi.spyOn(localStorage, 'setItem').mockImplementationOnce(() => { throw new Error('quota'); });
     return { signatures: signatures(outputs) };
@@ -138,6 +140,18 @@ it.each(['lost response', 'local write failure'])('restores the original outputs
   expect(sdk.restore).toHaveBeenCalledOnce();
   expect(getProofs().some(p => p.secret === 'input')).toBe(false);
 });
+it.each([['UNSPENT', 'UNSPENT'], ['PENDING', 'UNSPENT'], ['SPENT', 'SPENT'], ['SPENT', 'PENDING']])(
+  'rejects restored signatures for %s inputs and %s outputs', async (input, output) => {
+    sdk.swap.mockRejectedValueOnce(new Error('lost reply'));
+    await expect(preSplitProofs(2)).rejects.toThrow('pending');
+    const before = readWalletJournal();
+    const outputs = before.preparation!.plan.outputs.map(o => o.message);
+    sdk.restore.mockResolvedValue({ outputs, signatures: signatures(outputs) });
+    sdk.states.mockResolvedValue([{ state: input }, ...outputs.map(() => ({ state: output }))]);
+    await expect(recoverPreparation()).rejects.toThrow('pending');
+    expect(readWalletJournal()).toEqual(before);
+    expect(sdk.swap).toHaveBeenCalledOnce();
+  });
 it.each(['SPENT', 'PENDING'])('keeps %s inputs reserved when no signatures can be restored', async state => {
   sdk.swap.mockRejectedValueOnce(new Error('lost response'));
   await expect(preSplitProofs(3, 10)).rejects.toThrow('pending');

@@ -2,7 +2,7 @@ import { CashuMint, type Proof } from '@cashu/cashu-ts';
 import { buildWallet } from './cashu-wallet.js';
 import { getMintUrl } from './config.js';
 import { allocatePlan } from './output-plan.js';
-import { mintRequest, restoreOutputs, unblind } from './mint-outputs.js';
+import { mintRequest, restoreOutputs, submitOutputs, unblind } from './mint-outputs.js';
 import { readWalletJournal, type PendingDeposit } from './payment-journal.js';
 import { requireWalletOwner } from './wallet-ownership.js';
 import { updateWallet } from './wallet-store.js';
@@ -53,9 +53,11 @@ async function settle(quote: string, amount: number): Promise<Proof[]> {
   if (!pending || pending.amount !== amount) throw new Error(DEPOSIT_PENDING);
   const mint = new CashuMint(pending.mint);
   let plan = pending.plan;
-  let proofs = plan ? await restoreOutputs(mint, plan) : null;
-  if (!proofs) {
-    const status = await checkMintQuote(quote);
+  let proofs = plan ? await restoreOutputs(mint, plan, []) : null;
+  const status = await checkMintQuote(quote);
+  if (proofs) {
+    if (!status.issued) throw new Error(DEPOSIT_PENDING);
+  } else {
     if (!status.paid || status.issued) throw new Error(DEPOSIT_PENDING);
     if (!plan) {
       const { mintKeys } = await mintRequest(buildWallet());
@@ -66,8 +68,9 @@ async function settle(quote: string, amount: number): Promise<Proof[]> {
         return current.plan;
       });
     }
-    requireWalletOwner();
-    const result = await mintRequest(mint.mint({ quote, outputs: plan.outputs.map(output => output.message) }));
+    const outputs = plan.outputs.map(output => output.message);
+    const result = await submitOutputs(plan, journal => journal.deposits?.find(item => sameDeposit(item, quote))?.plan,
+      () => mint.mint({ quote, outputs }));
     proofs = unblind(plan, result.signatures);
   }
   const received = proofs;
@@ -75,7 +78,7 @@ async function settle(quote: string, amount: number): Promise<Proof[]> {
   const first = plan?.outputs[0]?.message.B_;
   updateWallet(journal => {
     const current = journal.deposits?.find(item => sameDeposit(item, quote));
-    if (!first || current?.plan?.outputs[0]?.message.B_ !== first) throw new Error(DEPOSIT_PENDING);
+    if (!first || current?.plan?.conflict || current?.plan?.outputs[0]?.message.B_ !== first) throw new Error(DEPOSIT_PENDING);
     journal.proofs.push(...received);
     journal.deposits = journal.deposits?.filter(item => item !== current) ?? [];
   });
