@@ -27,6 +27,37 @@ async function unlock(page: Page, mode: 'create' | 'resume') {
   }, mode);
 }
 
+test('clean discovery finds a paid deposit across the old 1200-counter boundary', async ({ viewer, page }) => {
+  test.setTimeout(120_000);
+  await viewer.locator('#wallet-btn').waitFor();
+  await unlock(viewer, 'create');
+  // Simulate an unused reservation range before the first successful issuance.
+  await viewer.evaluate(async () => {
+    const { buildWallet } = await import('/src/lib/cashu-wallet.ts');
+    const { updateWallet } = await import('/src/lib/wallet-store.ts');
+    const { mintKeys } = await buildWallet();
+    updateWallet((journal: { derivation: { next: Record<string, number> } }) => {
+      journal.derivation.next[mintKeys.id] = 1199;
+    });
+  });
+  await fundViewer(viewer, 100);
+  const words = await viewer.evaluate(async () => (await import('/src/lib/seed-vault.ts')).revealPhrase('disposable regtest only'));
+  await viewer.context().close();
+  await page.goto('https://consumer.localhost:5174/app');
+  const coverage = await page.evaluate(async phrase => {
+    const { discoverProofs } = await import('/src/lib/proof-discovery.ts');
+    const narrow = await discoverProofs(phrase, { gapLimit: 1199 });
+    const { findings, endExclusive } = await discoverProofs(phrase);
+    let unspent = 0;
+    for (const { proof, state } of findings) if (state === 'UNSPENT') unspent += proof.amount;
+    return { narrow: narrow.findings.length, signed: findings.length, unspent, ends: Object.values(endExclusive),
+      clean: !localStorage.getItem('satstreamr_wallet_proofs') };
+  }, words);
+  expect(coverage).toMatchObject({ narrow: 0, signed: 3, unspent: 100, clean: true });
+  expect(coverage.ends).toContain(3202);
+  await evidence('nut13').text('gap-limit.json', JSON.stringify(coverage));
+});
+
 async function restored(page: Page) {
   return page.evaluate(async () => {
     const { withWalletSeed } = await import('/src/lib/seed-vault.ts');

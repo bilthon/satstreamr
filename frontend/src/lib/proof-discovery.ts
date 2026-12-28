@@ -13,7 +13,8 @@ interface Finding {
 
 // A range describes search coverage only. Neither its end nor the last signature
 // tells us which counters were reserved without ever receiving a signature.
-interface SearchWindow { start: number; count: number }
+type Search = { gapLimit: number } | { start: number; count: number };
+const counterLimit = 2 ** 31;
 
 async function scanBatch(wallet: CashuWallet, seed: Uint8Array, keys: MintKeys, start: number, count: number) {
   const batch = OutputData.createDeterministicData(0, seed, start, keys, Array(count).fill(0));
@@ -40,12 +41,14 @@ async function scanBatch(wallet: CashuWallet, seed: Uint8Array, keys: MintKeys, 
   });
 }
 
-export async function discoverProofs(words: string, window: SearchWindow = { start: 0, count: 1200 }) {
+export async function discoverProofs(words: string, search: Search = { gapLimit: 2000 }) {
   const mint = getMintUrl();
   if (!import.meta.env.DEV || mint !== 'http://127.0.0.1:13338') throw new Error('Verification only');
-  const { start, count } = window;
+  const progressive = 'gapLimit' in search;
+  const start = progressive ? 0 : search.start;
+  const count = progressive ? search.gapLimit : search.count;
   if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(count) || count < 1
-    || count > 1200 || start + count > 2 ** 31) throw new Error('Invalid discovery range');
+    || (!progressive && count > 1200) || start + count > counterLimit) throw new Error('Invalid discovery range');
   const phrase = words.trim().split(/\s+/).join(' ');
   if (phrase.split(' ').length !== 12 || !validateMnemonic(phrase, wordlist)) throw new Error('Invalid recovery phrase');
   const seed = await mnemonicToSeedWebcrypto(phrase);
@@ -56,15 +59,26 @@ export async function discoverProofs(words: string, window: SearchWindow = { sta
     const ids = keysets.filter(k => k.unit === 'sat').map(k => k.id);
     if (!ids.length || new Set(ids).size !== ids.length || !ids.every(supportedKeyset)) throw new Error();
     const findings: Finding[] = [];
+    const endExclusive: Record<string, number> = {};
     for (const id of ids) {
       const response = await mintRequest(client.getKeys(id));
       const keys = response.keysets.find(k => k.id === id && k.unit === 'sat');
       if (!keys) throw new Error();
-      for (let i = start; i < start + count; i += 100) {
-        findings.push(...await scanBatch(wallet, seed, keys, i, Math.min(100, start + count - i)));
+      let end = start + count;
+      let cursor = start;
+      while (cursor < end) {
+        const size = Math.min(100, end - cursor);
+        const batch = await scanBatch(wallet, seed, keys, cursor, size);
+        findings.push(...batch);
+        cursor += size;
+        if (progressive) {
+          // Even a spent signature proves activity. Responses may be out of order.
+          for (const { counter } of batch) end = Math.min(counterLimit, Math.max(end, counter + 1 + count));
+        }
       }
+      endExclusive[id] = cursor;
     }
-    return { mint, keysets: ids, start, endExclusive: start + count, findings };
+    return { mint, keysets: ids, start, endExclusive, findings };
   } catch {
     throw new Error('Discovery incomplete. Check the mint and retry.');
   } finally { seed.fill(0); }

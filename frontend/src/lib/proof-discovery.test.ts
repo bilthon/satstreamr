@@ -45,6 +45,30 @@ beforeEach(() => {
   sdk.restore.mockResolvedValue(empty);
 });
 
+it.each([1199, 1200])('discovers a deposit starting at counter %i without a journal', async start => {
+  for (let i = 0; i < 11; i++) sdk.restore.mockResolvedValueOnce(empty);
+  sdk.restore.mockResolvedValueOnce(start === 1199 ? reply(active, 1199) : empty)
+    .mockResolvedValueOnce(reply(active, start + 2, start + 1, ...(start === 1200 ? [start] : [])));
+  sdk.states.mockImplementation(async proofs => proofs.map(() => ({ state: 'UNSPENT' })));
+  const result = await discoverProofs(phrase);
+  expect(result.findings.map(f => f.counter).sort((a, b) => a - b)).toEqual([start, start + 1, start + 2]);
+  expect(result.endExclusive).toEqual({ [active]: start + 3 + 2000, [retired]: 2000 });
+});
+
+it('counts spent and pending signatures, resetting the gap independently per keyset', async () => {
+  sdk.restore.mockResolvedValueOnce(reply(active, 50, 0)).mockResolvedValueOnce(reply(active, 151))
+    .mockResolvedValueOnce(empty).mockResolvedValueOnce(empty).mockResolvedValueOnce(reply(retired, 0));
+  sdk.states.mockResolvedValueOnce([{ state: 'SPENT' }, { state: 'UNSPENT' }])
+    .mockResolvedValueOnce([{ state: 'PENDING' }]).mockResolvedValueOnce([{ state: 'SPENT' }]);
+  const result = await discoverProofs(phrase, { gapLimit: 101 });
+  expect(result.endExclusive).toEqual({ [active]: 253, [retired]: 102 });
+});
+
+it.each([0, -1, 0.5, Infinity, NaN, 2 ** 31 + 1])('rejects invalid gap %s before network access', async gapLimit => {
+  await expect(discoverProofs(phrase, { gapLimit })).rejects.toThrow('range');
+  expect(sdk.keysets).not.toHaveBeenCalled();
+});
+
 it('searches past three empty batches, matches out-of-order signatures and includes retired counter zero', async () => {
   sdk.restore.mockResolvedValueOnce(empty).mockResolvedValueOnce(empty).mockResolvedValueOnce(empty)
     .mockResolvedValueOnce(reply(active, 302, 300)).mockResolvedValueOnce(reply(retired, 0));
@@ -57,7 +81,7 @@ it('searches past three empty batches, matches out-of-order signatures and inclu
 
 it('can extend coverage without treating an empty range as proof of zero funds', async () => {
   const result = await discoverProofs(phrase, { start: 1200, count: 2 });
-  expect(result).toMatchObject({ start: 1200, endExclusive: 1202, findings: [] });
+  expect(result).toMatchObject({ start: 1200, endExclusive: { [active]: 1202, [retired]: 1202 }, findings: [] });
   expect(sdk.restore.mock.calls[0]?.[0].outputs.map((o: { B_: string }) => o.B_)).toEqual(['1200', '1201']);
   expect(sdk.states).not.toHaveBeenCalled();
 });
