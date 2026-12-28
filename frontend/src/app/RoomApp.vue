@@ -293,7 +293,7 @@ const tipSoundChoice = computed({
       <h2 id="mint-mismatch-title">Mint mismatch</h2>
       <p>This session requires mint: <code id="session-mint-url">{{ r.sessionMint }}</code></p>
       <p>Your configured mint: <code id="local-mint-url">{{ services.mintUrl }}</code></p>
-      <p>Update your <code>VITE_MINT_URL</code> to join this session.</p>
+      <p>Reload to get the latest version of Satstreamr, then ask the streamer for a new link.</p>
     </div>
   </div>
 

@@ -6,14 +6,7 @@ On `develop` at `7fcc415`, Nutshell rejected all four duplicate outputs. Satstre
 
 ## Reproduce
 
-Use the isolated verification stack only. From the repository root with Chrome, frontend and e2e dependencies installed, run:
-
-```sh
-bash infra/verify/doctor.sh
-node e2e/experiments/counter-reuse.mjs
-```
-
-This experiment pays eight disposable regtest invoices per run. It does not run in the normal Playwright suite. Keep browser and protocol debugging disabled. The experiment writes aggregate results to `.verify-evidence/nut13-counter-reuse/result.json`. Exit 2 flags incorrect application recovery, 1 means an experiment or mint check failed, 0 means none of the tested false credits or incorrectly cleared reservations was observed.
+The current behavior is covered by `cd e2e && npx playwright test tests/deterministic-outputs.spec.ts -g collides`. The original experiment is `e2e/experiments/counter-reuse.mjs` at commit `99f1374`. It was removed when wallets stopped using a separately unlocked seed.
 
 ## Controlled ordering
 
@@ -56,7 +49,7 @@ An output that is already signed can never be signed again, so a plan rejected w
 
 A timeout or any other error never replaces a plan.
 
-The experiment now checks this behavior: deposits receive their own amount in unspent proofs and the rejected swap returns its 17 sats. The table above predates it. The separate SDK control was removed because the app now performs that step.
+The final version of the experiment checked this behavior: deposits receive their own amount in unspent proofs and the rejected swap returns its 17 sats. The table above predates it. The separate SDK control was removed because the app now performs that step.
 
 ## Remaining limits
 

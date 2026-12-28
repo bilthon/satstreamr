@@ -1,32 +1,31 @@
-import { mnemonicToSeedWebcrypto } from '@scure/bip39';
-import { getMintUrl } from './config.js';
-import { seedFingerprint } from './output-plan.js';
-import { initializeDerivation, walletExists } from './payment-journal.js';
+import { assertSameMint } from './mint-guard.js';
+import { readWalletJournal, type WalletJournal } from './payment-journal.js';
 import { discoverProofs } from './proof-discovery.js';
-import { sealPhrase, vaultStatus } from './seed-vault.js';
 import { requireWalletOwner } from './wallet-ownership.js';
+import { holdsNoFunds, replaceSeed } from './wallet-seed.js';
 
 export interface RestoreOptions {
   words: string;
   mint: string;
-  /** New local password. Unrelated to the one used on the previous device. */
-  password: string;
   gapLimit?: number;
 }
 
-function requireEmptyWallet() {
+function emptyWallet(): WalletJournal {
   requireWalletOwner();
-  if (walletExists() || vaultStatus() !== 'empty') throw new Error('Restore requires an empty wallet.');
+  const journal = readWalletJournal();
+  if (!holdsNoFunds(journal)) throw new Error('This wallet still holds funds. Withdraw them before restoring another one.');
+  return journal;
 }
 
 /** Every unspent proof is credited, even one already handed to a streamer who has not claimed it yet. */
-export async function restoreWallet({ words, mint, password, gapLimit = 2000 }: RestoreOptions) {
-  requireEmptyWallet();
-  if (mint !== getMintUrl()) throw new Error('This app is configured for a different mint.');
-  const phrase = words.trim().split(/\s+/).join(' ');
+export async function restoreWallet({ words, mint, gapLimit = 2000 }: RestoreOptions): Promise<{ restored: number; pending: number }> {
+  emptyWallet();
+  try { assertSameMint(mint.trim()); }
+  catch { throw new Error('Satstreamr does not use that mint. Check the mint URL.'); }
+  const phrase = words.trim().toLowerCase().split(/\s+/).join(' ');
   const { findings } = await discoverProofs(phrase, { gapLimit });
-  // A valid but mistyped phrase looks exactly like this. Leave the wallet untouched.
-  if (!findings.length) throw new Error('No wallet activity found for these words at this mint.');
+  // A valid phrase from another wallet looks exactly like this. Leave the wallet untouched.
+  if (!findings.length) throw new Error('No activity found for these words at this mint. Check the words and the mint URL.');
 
   const next: Record<string, number> = {};
   const sats = { UNSPENT: 0, PENDING: 0, SPENT: 0 };
@@ -35,17 +34,6 @@ export async function restoreWallet({ words, mint, password, gapLimit = 2000 }: 
     sats[state] += proof.amount;
   }
   const proofs = findings.filter(f => f.state === 'UNSPENT').map(f => f.proof);
-  const seed = await mnemonicToSeedWebcrypto(phrase);
-  const seedId = await seedFingerprint(seed).finally(() => seed.fill(0));
-  const vault = await sealPhrase(phrase, password);
-
-  // No await below: either both records are saved or neither is.
-  requireEmptyWallet();
-  vault.store();
-  try { initializeDerivation({ mint, seedId, next }, proofs); }
-  catch (error) {
-    vault.discard();
-    throw error;
-  }
+  replaceSeed(emptyWallet(), phrase, { proofs, next });
   return { restored: sats.UNSPENT, pending: sats.PENDING };
 }

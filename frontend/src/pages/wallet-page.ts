@@ -1,12 +1,15 @@
 import { createApp, type App } from 'vue';
 import ReadOnlyWallet from '../app/ReadOnlyWallet.vue';
 import { claimWallet } from '../lib/wallet-ownership.js';
+import { ensureSeed } from '../lib/wallet-seed.js';
 
 export function walletPage(mount: () => void, unmount: () => void): void {
   let secondary: App | undefined;
   let mounted = false;
   const release = claimWallet(access => {
     if (access === 'owner') {
+      // An unreadable journal or full storage must not hide the app. The wallet reports those itself.
+      try { ensureSeed(); } catch { /* No seed was created. */ }
       mount();
       mounted = true;
     } else {

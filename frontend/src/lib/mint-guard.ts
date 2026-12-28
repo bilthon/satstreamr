@@ -1,4 +1,4 @@
-import { getMintUrl } from './config.js';
+import { getMintUrl, LEGACY_MINT_URL, MINT_URL } from './config.js';
 
 export class MintMismatchError extends Error {
   constructor(public sessionMintUrl: string, public localMintUrl: string) {
@@ -10,7 +10,8 @@ export class MintMismatchError extends Error {
 function normalize(url: string): string {
   // Use new URL(url).href for canonical form (lowercases scheme/host, adds trailing slash)
   // then strip the trailing slash for comparison so both forms are treated equal.
-  return new URL(url).href.replace(/\/$/, '');
+  const canonical = new URL(url).href.replace(/\/$/, '');
+  return canonical === LEGACY_MINT_URL ? MINT_URL : canonical;
 }
 
 export function assertSameMint(sessionMintUrl: string): void {

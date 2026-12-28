@@ -227,7 +227,7 @@ All variables are optional. If unset, the frontend uses Vite's dev proxy to reac
 | Variable | Required | Description | Example |
 |---|---|---|---|
 | `VITE_SIGNALING_URL` | No | Override the signaling WebSocket URL | `wss://stream.example.com/ws` |
-| `VITE_MINT_URL` | No | Override the Cashu mint URL | `https://mint.example.com` |
+| `VITE_MINT_URL` | No (development server only) | Use another mint, such as regtest. Production builds ignore it and use `MINT_URL` in `frontend/src/lib/config.ts` | `http://localhost:3338` |
 | `VITE_LND_CUSTOMER_MACAROON_HEX` | No (test-only) | Hex-encoded admin macaroon for `lnd_customer`, used by integration tests | `0201...` |
 
 ---

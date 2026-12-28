@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useTemplateRef, watchEffect } from 'vue';
 import type { HomeWallet } from '../payments/home-wallet.js';
+import type { WalletRecovery as Recovery } from '../payments/wallet-recovery.js';
+import WalletRecovery from './WalletRecovery.vue';
 import StreamPayments from './StreamPayments.vue';
 import { useHome } from './use-home.js';
 import { amountForMinutes, minutesCovered, perMinute, perHour, formatSats } from '../lib/stream-terms.js';
@@ -9,6 +11,7 @@ const buildStamp = __BUILD_STAMP_LABEL__;
 
 const props = defineProps<{
   wallet: HomeWallet;
+  recovery?: Recovery;
   navigate: (url: string) => void;
   search: string;
   mintUrl: string;
@@ -141,6 +144,8 @@ watchEffect(() => {
         </div>
       </section>
     </div>
+
+    <WalletRecovery v-if="props.recovery" :recovery="props.recovery" />
 
     <section class="card outline stack gap-4" aria-labelledby="hist-title">
       <div class="row between gap-12" style="align-items: baseline; margin-bottom: 10px">

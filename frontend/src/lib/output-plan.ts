@@ -1,46 +1,30 @@
 import { OutputData, type MintKeys } from '@cashu/cashu-ts';
+import { mnemonicToSeedSync } from '@scure/bip39';
 import { getMintUrl } from './config.js';
 import { saveOutputs } from './mint-outputs.js';
-import { initializeDerivation, readWalletJournal, supportedKeyset, type ClaimPlan, type WalletJournal } from './payment-journal.js';
-import { requireWalletOwner } from './wallet-ownership.js';
+import { supportedKeyset, type ClaimPlan, type WalletJournal } from './payment-journal.js';
 
 type Request = { amount: number } | { ordered: number[] } | { blanks: number };
-let unlocked: { seed: Uint8Array; id: string } | undefined;
+let cached: { words: string; seed: Uint8Array } | undefined;
 
-export async function seedFingerprint(seed: Uint8Array): Promise<string> {
-  const hash = await crypto.subtle.digest('SHA-256', new Uint8Array(seed));
-  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
-}
-
-// Verification harness only. Never enroll an existing wallet or infer first use on reload.
-export async function withVerificationSeed<T>(seed: Uint8Array, mode: 'create' | 'resume', run: () => Promise<T>): Promise<T> {
-  const mint = getMintUrl();
-  if (!import.meta.env.DEV || mint !== 'http://127.0.0.1:13338' || seed.length !== 64) throw new Error('Verification only');
-  const id = await seedFingerprint(seed);
-  requireWalletOwner();
-  if (unlocked) throw new Error('Wallet already unlocked');
-  if (mode === 'create') initializeDerivation({ mint, seedId: id, next: {} });
-  const state = readWalletJournal().derivation;
-  if (state?.mint !== mint || state.seedId !== id) throw new Error('Wallet identity mismatch');
-  unlocked = { seed, id };
-  try { return await run(); }
-  finally { unlocked = undefined; }
+// Key stretching is slow, so derive once per page.
+function seedOf(words: string): Uint8Array {
+  if (cached?.words !== words) cached = { words, seed: mnemonicToSeedSync(words) };
+  return cached.seed;
 }
 
 // Call only inside the journal mutation that saves the resulting recovery plan.
 export function allocatePlan(journal: WalletJournal, keys: MintKeys, request: Request): ClaimPlan {
   const state = journal.derivation;
-  if (!state && !unlocked) {
+  if (!state) {
     if ('ordered' in request) return saveOutputs(keys, request.ordered.map(n => OutputData.createSingleRandomData(n, keys.id)));
     if ('blanks' in request) return saveOutputs(keys, OutputData.createRandomData(0, keys, Array(request.blanks).fill(0)));
     return saveOutputs(keys, OutputData.createRandomData(request.amount, keys));
   }
-  if (!import.meta.env.DEV || !state || !unlocked || state.seedId !== unlocked.id || state.mint !== getMintUrl()) {
-    throw new Error('Deterministic wallet locked');
-  }
+  if (state.mint !== getMintUrl()) throw new Error('Wallet belongs to another mint');
   if (!supportedKeyset(keys.id) || keys.unit !== 'sat') throw new Error('Unsupported deterministic keyset');
   const start = state.next[keys.id] ?? 0;
-  const { seed } = unlocked;
+  const seed = seedOf(state.words);
   const outputs = 'ordered' in request
     ? request.ordered.map((amount, i) => OutputData.createSingleDeterministicData(amount, seed, start + i, keys.id))
     : 'blanks' in request
