@@ -18,6 +18,7 @@
 
 import { CashuMint, CashuWallet } from '@cashu/cashu-ts';
 import type { Proof, MintKeys } from '../types/cashu.js';
+import { InsufficientFundsError } from '../payments/ports.js';
 import { getMintUrl } from './config.js';
 import { getChunkPlan, getProofs, setChunkPlan } from './wallet-store.js';
 import { readWalletJournal, type WithdrawalQuote } from './payment-journal.js';
@@ -158,7 +159,7 @@ export async function preSplitProofs(
   const stored = getChunkPlan();
   let groups = stored.amount === chunkSats ? stored.groups.slice(0, capacity) : [];
   if (stored.groups.length !== groups.length) setChunkPlan(chunkSats, groups);
-  if (!capacity) throw new Error(`Insufficient balance: ${budget} sats available, need at least ${chunkSats} sats`);
+  if (!capacity) throw new InsufficientFundsError(`Insufficient balance: ${budget} sats available, need at least ${chunkSats} sats`);
   if (groups.length === capacity) return groups.length;
 
   const denominations = Object.keys(mintKeys.keys).map(Number);
@@ -202,7 +203,7 @@ export async function preSplitProofs(
   }
 
   if (groups.length === 0) {
-    throw new Error(`Insufficient balance after fees: ${budget} sats available, need at least ${chunkSats} sats plus fees`);
+    throw new InsufficientFundsError(`Insufficient balance after fees: ${budget} sats available, need at least ${chunkSats} sats plus fees`);
   }
   return groups.length;
 }

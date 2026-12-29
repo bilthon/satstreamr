@@ -56,9 +56,13 @@ Only the tab holding the wallet lock can reconcile. Repeated clicks share one ch
 
 `preSplitProofs(rate, budget)` caps the value of all ready payment groups plus the fees of new swaps in that call. Existing groups and exact proofs count toward the limit without another fee. A larger input can fund a smaller plan: the mint returns the excess as change. Reducing the limit removes surplus groups from the plan, not proofs from the wallet.
 
-For example, with 100 sats, a 10-sat budget, a 2-sat rate and a 1-sat swap fee, four groups hold 8 sats and 91 sats remain outside the plan. The wallet still holds 99 sats. No payment has been sent. The session UI uses the full balance after recovering any interrupted swap. This preparation limit is not a session spending limit.
+For example, with 100 sats, a 10-sat budget, a 2-sat rate and a 1-sat swap fee, four groups hold 8 sats and 91 sats remain outside the plan. The wallet still holds 99 sats. No payment has been sent. The session UI sets the budget from its rate, as described below. This preparation limit is not a session spending limit.
 
 Before the first `/v1/swap` request, the wallet reserves the selected inputs and saves the exact blinded outputs for the payment groups and change in the same journal write. If that write fails, the wallet does not submit a swap. A network failure or an unsuccessful local credit leaves the inputs reserved, not spendable.
+
+A session prepares about 30 minutes of payments at its rate (at least 10), not the whole balance. The mint charges for each proof later spent, so splitting everything made withdrawals cost about 5% at 2 sats per payment and could fill browser storage. When half of the prepared payments are used, the session prepares more in the background while it keeps paying with the rest. Sats being split still count in the session balance. Reloading or reconnecting keeps the prepared payments and does not pay another fee.
+
+If a refill fails, it is retried every 10 seconds. Payments wait, without ending the session, if the prepared ones run out first. The viewer is asked for funds only when the remaining sats cannot cover another payment and its fee.
 
 Return to `/app` and select **Recover preparation** to reconcile a pending swap. Starting preparation also checks for an unfinished swap first. The wallet asks the original mint to restore the saved outputs. If the mint returns no signatures and every input is unspent, it can submit the identical swap. Partial results, unknown input states, and an unavailable mint keep the reservation pending.
 

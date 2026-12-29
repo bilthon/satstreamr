@@ -10,6 +10,9 @@ export interface PaymentTransport {
   onMessage(handler: (message: DataChannelMessage) => void): void;
 }
 
+/** The wallet cannot cover another payment, even after waiting for the mint. */
+export class InsufficientFundsError extends Error {}
+
 /** Synchronous operations needed by the current interval payment loop. */
 export interface PaymentSource {
   getBalance(): number;

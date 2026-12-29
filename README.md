@@ -308,7 +308,7 @@ satstreamr-signaling/            # Separate repository
 ## Payment Flow
 
 1. **Deposit:** The viewer funds their wallet by minting Cashu tokens against the Nutshell mint, paying a Lightning invoice from any wallet.
-2. **Pre-split:** At session start, the viewer performs a NUT-03 swap to split the wallet balance into exact-denomination chunks (one per payment interval). This avoids per-tick mint calls during streaming.
+2. **Pre-split:** At session start, the viewer performs a NUT-03 swap to split about 30 minutes of the balance into exact-denomination chunks (one per payment interval), and more as they are used. This avoids per-tick mint calls during streaming.
 3. **Send:** The payment scheduler sends one plain unlocked token per interval (~10 s) over the WebRTC data channel.
 4. **Claim:** The tutor's browser claims each received token via a NUT-03 swap against the mint, converting it to fresh unspent proofs stored in the tutor's wallet.
 5. **Acknowledge:** The tutor sends a data-channel acknowledgement back to the viewer. If no ACK arrives within the timeout, the viewer pauses the stream.
