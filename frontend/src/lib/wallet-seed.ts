@@ -1,7 +1,8 @@
+import type { Proof } from '@cashu/cashu-ts';
 import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { getMintUrl } from './config.js';
-import { readWalletJournal, type WalletJournal } from './payment-journal.js';
+import { readWalletJournal, type ClaimPlan, type WalletJournal } from './payment-journal.js';
 import { updateWallet } from './wallet-store.js';
 
 /** True when replacing the seed cannot strand funds. Invoices without a plan and past payments are kept. */
@@ -11,20 +12,42 @@ export function holdsNoFunds(journal: WalletJournal): boolean {
     && Object.values(journal.receipts).every(receipt => receipt.kind === 'credited');
 }
 
-/** Gives empty wallets a seed. Wallets holding older random proofs keep them and get one once emptied. */
-export function ensureSeed(): void {
-  const journal = readWalletJournal();
-  if (journal.derivation || !holdsNoFunds(journal)) return;
-  replaceSeed(journal, generateMnemonic(wordlist, 128));
+/** Every secret the wallet holds or may still receive from an operation in progress. */
+export function walletSecrets(journal: WalletJournal): Set<string> {
+  const { proofs, preparation, withdrawal, deposits = [], receipts } = journal;
+  const plans: (ClaimPlan | null | undefined)[] = [preparation?.plan, withdrawal?.plan, ...deposits.map(deposit => deposit.plan),
+    ...Object.values(receipts).map(receipt => receipt.kind === 'pending' ? receipt.plan : null)];
+  return new Set([
+    ...[...proofs, ...preparation?.inputs ?? [], ...withdrawal?.inputs ?? []].map(proof => proof.secret),
+    ...plans.flatMap(plan => plan?.outputs ?? []).map(output => new TextDecoder().decode(new Uint8Array(output.secret))),
+  ]);
 }
 
-export function replaceSeed(expected: WalletJournal, words: string, restored?: Pick<WalletJournal, 'proofs'> & { next: Record<string, number> }): void {
+export function uncoveredProofs(journal: WalletJournal): Proof[] {
+  const uncovered = new Set(journal.derivation?.uncovered);
+  return journal.proofs.filter(proof => uncovered.has(proof.secret));
+}
+
+/** Gives a wallet its words. From then on new proofs are recoverable, and older ones are listed as uncovered. */
+export function ensureSeed(): void {
+  if (readWalletJournal().derivation) return;
+  updateWallet(journal => {
+    const uncovered = [...walletSecrets(journal)];
+    Object.assign(journal, {
+      version: 2,
+      derivation: { mint: getMintUrl(), words: generateMnemonic(wordlist, 128), next: {}, ...(uncovered.length ? { uncovered } : {}) },
+    });
+  });
+}
+
+/** Installs a restored wallet over an empty one. */
+export function replaceSeed(expected: WalletJournal, words: string, restored: { proofs: Proof[]; next: Record<string, number> }): void {
   updateWallet(journal => {
     if (JSON.stringify(journal) !== JSON.stringify(expected)) throw new Error('Wallet changed. Try again.');
     Object.assign(journal, {
       version: 2,
-      proofs: restored?.proofs ?? [],
-      derivation: { mint: getMintUrl(), words, next: restored?.next ?? {}, ...(restored ? { saved: true } : {}) },
+      proofs: restored.proofs,
+      derivation: { mint: getMintUrl(), words, next: restored.next, saved: true },
     });
   });
 }

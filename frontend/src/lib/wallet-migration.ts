@@ -1,0 +1,66 @@
+import type { CashuWallet, MintKeys, Proof } from '@cashu/cashu-ts';
+import { buildWallet, decomposeAmount, proofSum, recoverPreparation, SWAP_PROOF_LIMIT } from './cashu-wallet.js';
+import { mintRequest } from './mint-outputs.js';
+import { readWalletJournal } from './payment-journal.js';
+import { requireWalletOwner } from './wallet-ownership.js';
+import { reservePreparation, settlePreparation } from './wallet-preparation.js';
+import { uncoveredProofs, walletSecrets } from './wallet-seed.js';
+import { updateWallet } from './wallet-store.js';
+
+export interface MigrationQuote {
+  amount: number;
+  fee: number;
+}
+
+/** Splits usable proofs into swaps. Spent and pending proofs cannot be moved. */
+async function inspect() {
+  requireWalletOwner();
+  const { wallet, mintKeys }: { wallet: CashuWallet; mintKeys: MintKeys } = await mintRequest(buildWallet());
+  const uncovered = uncoveredProofs(readWalletJournal()).sort((a, b) => b.amount - a.amount);
+  const states = uncovered.length ? await mintRequest(wallet.checkProofsStates(uncovered)) : [];
+  if (states.length !== uncovered.length) throw new Error('Incomplete proof states');
+  const having = (state: string) => uncovered.filter((_, i) => states[i]?.state === state);
+  const usable = having('UNSPENT');
+  const batches: { inputs: Proof[]; amount: number; fee: number }[] = [];
+  for (let i = 0; i < usable.length; i += SWAP_PROOF_LIMIT) {
+    const inputs = usable.slice(i, i + SWAP_PROOF_LIMIT);
+    const fee = wallet.getFeesForProofs(inputs);
+    const amount = proofSum(inputs) - fee;
+    if (amount > 0) batches.push({ inputs, amount, fee });
+  }
+  return { wallet, mintKeys, batches, spent: having('SPENT') };
+}
+
+export async function quoteMigration(): Promise<MigrationQuote> {
+  await recoverPreparation();
+  const { batches } = await inspect();
+  return {
+    amount: batches.reduce((sum, batch) => sum + batch.amount, 0),
+    fee: batches.reduce((sum, batch) => sum + batch.fee, 0),
+  };
+}
+
+/** Swaps older random proofs for ones the recovery phrase can restore. Safe to repeat after an interruption. */
+export async function migrateProofs(maxFee: number): Promise<{ moved: number; alreadySpent: number }> {
+  await recoverPreparation();
+  const { wallet, mintKeys, batches, spent } = await inspect();
+  if (batches.reduce((sum, batch) => sum + batch.fee, 0) > maxFee) throw new Error('The mint fee changed. Check it again.');
+  let moved = 0;
+  for (const { inputs, amount } of batches) {
+    const amounts = decomposeAmount(amount, Object.keys(mintKeys.keys).map(Number));
+    const pending = reservePreparation(inputs, amounts, mintKeys, 1, 1, 0);
+    await settlePreparation(wallet, pending, false);
+    moved += amount;
+  }
+  updateWallet(journal => {
+    // The mint will never accept these again, so they were never part of the real balance.
+    const gone = new Set(spent.map(proof => proof.secret));
+    journal.proofs = journal.proofs.filter(proof => !gone.has(proof.secret));
+    const { derivation } = journal;
+    if (!derivation?.uncovered) return;
+    const held = walletSecrets(journal);
+    derivation.uncovered = derivation.uncovered.filter(secret => held.has(secret));
+    if (!derivation.uncovered.length) delete derivation.uncovered;
+  });
+  return { moved, alreadySpent: proofSum(spent) };
+}

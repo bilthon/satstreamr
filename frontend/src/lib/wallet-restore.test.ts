@@ -4,7 +4,7 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { MINT_URL } from './config.js';
 import { readWalletJournal } from './payment-journal.js';
 import { restoreWallet } from './wallet-restore.js';
-import { confirmWordsSaved, ensureSeed, recoveryWords } from './wallet-seed.js';
+import { confirmWordsSaved, ensureSeed, recoveryWords, uncoveredProofs } from './wallet-seed.js';
 
 const scan = vi.hoisted(() => vi.fn());
 vi.mock('./proof-discovery.js', () => ({ discoverProofs: scan }));
@@ -41,14 +41,25 @@ it('gives an empty wallet 12 valid words once and remembers that they were saved
   expect(readWalletJournal().derivation?.saved).toBe(true);
 });
 
-it('does not promise recovery for older random proofs until they are gone', () => {
-  const old = { ...legacy, proofs: [{ id: a, amount: 1, secret: 's', C: 'c' }] };
-  storage.set(key, JSON.stringify(old));
+it('lists sats and unfinished operations that predate the words as uncovered', () => {
+  const proof = (secret: string) => ({ id: a, amount: 1, secret, C: 'c' });
+  const plan = (text: string) => ({ keys: { id: a, unit: 'sat', keys: { 1: 'k' } },
+    outputs: [{ factor: '1', secret: [...new TextEncoder().encode(text)], message: { id: a, amount: 1, B_: text } }] });
+  storage.set(key, JSON.stringify({ ...legacy, proofs: [proof('old')],
+    preparation: { mint, inputs: [proof('input')], plan: plan('output'), chunkSats: 1, groupSize: 1, chunks: 1 },
+    deposits: [{ mint, quote: 'q', amount: 1, plan: plan('deposit') }] }));
   ensureSeed();
-  expect(readWalletJournal()).toEqual(old);
-  storage.set(key, JSON.stringify(legacy));
+  const journal = readWalletJournal();
+  expect(new Set(journal.derivation?.uncovered)).toEqual(new Set(['old', 'input', 'output', 'deposit']));
+  expect(journal.proofs).toEqual([proof('old')]);
+  expect(uncoveredProofs({ ...journal, proofs: [...journal.proofs, proof('new')] })).toEqual([proof('old')]);
+});
+
+it('keeps every sat of a wallet saved as a plain proof list', () => {
+  const proofs = [1, 4].map(amount => ({ id: a, amount, secret: `s${amount}`, C: 'c' }));
+  storage.set(key, JSON.stringify(proofs));
   ensureSeed();
-  expect(readWalletJournal().derivation).toBeDefined();
+  expect(readWalletJournal()).toMatchObject({ version: 2, proofs, derivation: { uncovered: ['s1', 's4'] } });
 });
 
 it('moves records saved under the old proxy URL to the mint itself', () => {

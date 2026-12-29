@@ -36,11 +36,22 @@ The probe loaded Satstreamr's Vite SDK module in four isolated Chrome contexts. 
 
 ## Recovery phrase storage
 
-Every empty wallet gets 12 English BIP-39 words the first time a wallet page opens. The words, proofs, counters and pending operations share one version 2 record in `localStorage`, so one write updates them together. Older clients reject version 2 instead of dropping counters.
+Every wallet gets 12 English BIP-39 words the first time a wallet page opens. The words, proofs, counters and pending operations share one version 2 record in `localStorage`, so one write updates them together. Older clients reject version 2 instead of dropping counters.
 
 The words are not encrypted. The proofs beside them never were, and pages reload between screens, so a password would be requested on each one without protecting the current balance. Anyone with access to the browser profile, or a script running in the page, can take the words and with them future funds.
 
-A wallet holding proofs from before recovery phrases keeps its version 1 record and random outputs. It gets words once empty. Moving those proofs is separate work.
+## Moving older sats to the phrase
+
+An existing wallet gets its words on the first visit. Its balance does not change. Proofs and unfinished operations from before that moment are listed as `uncovered`, because the words cannot restore them. New proofs are covered immediately.
+
+**Cover older sats** in `/app` shows the mint fee, then swaps the uncovered proofs for deterministic ones ([wallet-migration.ts](../frontend/src/lib/wallet-migration.ts)). Nothing is swapped without that confirmation.
+
+- Each swap handles up to 900 proofs and uses the preparation record, so an interrupted swap is recovered with **Recover preparation** and the rest continues on the next attempt.
+- Proofs the mint reports as `SPENT` are removed from the balance and reported. `PENDING` proofs stay.
+- Sats worth less than their fee stay uncovered.
+- Unfinished older operations may add uncovered sats later. The option appears again.
+
+Run `cd e2e && npx playwright test tests/deterministic-outputs.spec.ts -g 'older sats|already spent'`.
 
 ## Production mint
 
@@ -83,6 +94,5 @@ Stop using the old device after restoring. Two active copies of the same words c
 ## Remaining work
 
 1. Test a small deposit, withdrawal and restore with real sats on the production mint.
-2. Move existing random proofs to the seed through a durable, fee-bearing swap.
-3. cashu-ts 2.9.0 cannot use `02` keysets. If the mint activates one for sats, new deposits and payments stop until the SDK is upgraded.
-4. Nothing coordinates two devices using the same words.
+2. cashu-ts 2.9.0 cannot use `02` keysets. If the mint activates one for sats, new deposits and payments stop until the SDK is upgraded.
+3. Nothing coordinates two devices using the same words.

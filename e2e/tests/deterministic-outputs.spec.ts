@@ -268,3 +268,85 @@ test('a new wallet asks to save its words, hides them on close and remembers the
   await viewer.keyboard.press('Escape');
   await expect(viewer.locator('#recovery')).toBeHidden();
 });
+
+// A wallet from a release without recovery phrases: real spendable proofs, no words.
+async function makeLegacy(page: Page) {
+  await page.evaluate(() => {
+    const { derivation: _, ...journal } = JSON.parse(localStorage.getItem('satstreamr_wallet_proofs')!);
+    localStorage.setItem('satstreamr_wallet_proofs', JSON.stringify({ ...journal, version: 1 }));
+  });
+  await page.reload();
+}
+const prepare = (page: Page) => page.evaluate(async () => {
+  const url = performance.getEntriesByType('resource').find(e => e.name.includes('/lib/cashu-wallet.ts'))!.name;
+  await (await import(url)).preSplitProofs(1);
+});
+
+test('an existing wallet moves its older sats to the phrase and restores them elsewhere', async ({ viewer, page }) => {
+  test.setTimeout(120_000);
+  await fundViewer(viewer, 1000);
+  await prepare(viewer); // One-sat proofs beyond the size of a single swap.
+  await makeLegacy(viewer);
+  const balance = (await holdings(viewer)).balance;
+  await expect(viewer.locator('#bar-balance')).toHaveText(`${balance} S`);
+  await expect(viewer.locator('#uncovered')).toContainText(`${balance} sats are older`);
+  const words = await recoveryWords(viewer);
+
+  // New sats are covered from the start and are not swapped again.
+  await fundViewer(viewer, 100, balance);
+  await expect(viewer.locator('#uncovered')).toContainText(`${balance} sats are older`);
+
+  let swaps = 0;
+  await viewer.route('**/v1/swap', async route => {
+    const response = await route.fetch();
+    expect(response.ok()).toBe(true);
+    return ++swaps === 1 ? route.abort('failed') : route.fulfill({ response });
+  });
+  await viewer.setViewportSize({ width: 390, height: 844 });
+  await viewer.getByRole('button', { name: 'Cover older sats' }).click();
+  const fee = Number((await viewer.locator('#migration-fee').innerText()).replace(/\D/g, ''));
+  expect(fee).toBeGreaterThan(0);
+  await evidence('nut13').page(viewer, 'migration-390');
+  await viewer.getByRole('button', { name: 'Exchange', exact: true }).click();
+  await expect(viewer.locator('#recovery').getByRole('alert')).toContainText('No sats were lost');
+  await viewer.reload();
+  await viewer.getByRole('button', { name: 'Recover preparation' }).click();
+  await expect(viewer.locator('#pending-preparation')).toHaveCount(0);
+  await viewer.getByRole('button', { name: 'Cover older sats' }).click();
+  await viewer.getByRole('button', { name: 'Exchange', exact: true }).click();
+  await expect(viewer.locator('#recovery-notice')).toContainText('now covered');
+  await expect(viewer.locator('#uncovered')).toHaveCount(0);
+  const migrated = await holdings(viewer);
+  expect(migrated.balance).toBe(balance + 100 - fee);
+  expect(swaps).toBe(2);
+  await viewer.context().close();
+
+  await page.goto(home);
+  await restore(page, words);
+  await expect(page.locator('#recovery-notice')).toContainText('Wallet restored', { timeout: 60_000 });
+  expect((await holdings(page)).digest === migrated.digest).toBe(true);
+  await evidence('nut13').text('migration.json', JSON.stringify({ before: balance, deposited: 100, fee, after: migrated.balance, swaps }));
+});
+
+test('sats already spent elsewhere do not block moving the rest', async ({ viewer, browser, contextOptions }) => {
+  await fundViewer(viewer, 100);
+  const copy = await viewer.evaluate(() => localStorage.getItem('satstreamr_wallet_proofs')!);
+  // Spend one proof through a second profile that holds a copy.
+  const context = await browser.newContext(contextOptions);
+  const other = await context.newPage();
+  await other.goto(home);
+  await other.evaluate(raw => {
+    const journal = JSON.parse(raw);
+    journal.proofs = journal.proofs.filter((p: { amount: number }) => p.amount === 32);
+    localStorage.setItem('satstreamr_wallet_proofs', JSON.stringify(journal));
+  }, copy);
+  await other.reload();
+  await prepare(other);
+  await context.close();
+  await makeLegacy(viewer);
+  await viewer.getByRole('button', { name: 'Cover older sats' }).click();
+  await viewer.getByRole('button', { name: 'Exchange', exact: true }).click();
+  await expect(viewer.locator('#recovery-notice')).toContainText('32 sats had already been spent');
+  await expect(viewer.locator('#uncovered')).toHaveCount(0);
+  await expect(viewer.locator('#bar-balance')).toHaveText('67 S');
+});

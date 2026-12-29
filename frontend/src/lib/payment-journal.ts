@@ -22,6 +22,7 @@ export interface PendingPreparation {
   plan: ClaimPlan;
   chunkSats: number;
   groupSize: number;
+  /** Zero when moving proofs to the recovery phrase rather than preparing payments. */
   chunks: number;
 }
 export interface PendingDeposit {
@@ -47,6 +48,8 @@ export interface DerivationState {
   words: string;
   /** The user confirmed writing the words down. */
   saved?: true;
+  /** Secrets of proofs created before the words existed. The words cannot restore these. */
+  uncovered?: string[];
   next: Record<string, number>;
 }
 type WalletFormat = { version: 1; derivation?: never } | { version: 2; derivation: DerivationState };
@@ -66,7 +69,8 @@ const strings = (value: unknown): value is Record<string, string> => object(valu
 export const supportedKeyset = (id: string) => /^(00[0-9a-f]{14}|01[0-9a-f]{64})$/.test(id);
 function derivation(value: unknown): value is DerivationState {
   return object(value) && typeof value.mint === 'string' && typeof value.words === 'string'
-    && /^([a-z]+ ){11}[a-z]+$/.test(value.words) && (value.saved === undefined || value.saved === true) && object(value.next)
+    && /^([a-z]+ ){11}[a-z]+$/.test(value.words) && (value.saved === undefined || value.saved === true)
+    && (value.uncovered === undefined || (Array.isArray(value.uncovered) && value.uncovered.every(secret => typeof secret === 'string'))) && object(value.next)
     && Object.entries(value.next).every(([id, next]) => supportedKeyset(id) && natural(next) && next <= 2 ** 31);
 }
 function proof(value: unknown): value is Proof {
@@ -99,7 +103,7 @@ function preparation(value: unknown): value is PendingPreparation {
   return object(value) && typeof value.mint === 'string' && Array.isArray(value.inputs)
     && value.inputs.length > 0 && value.inputs.every(proof) && plan(value.plan)
     && natural(value.chunkSats) && value.chunkSats > 0 && natural(value.groupSize) && value.groupSize > 0
-    && natural(value.chunks) && value.chunks > 0 && value.groupSize * value.chunks <= value.plan.outputs.length;
+    && natural(value.chunks) && value.groupSize * value.chunks <= value.plan.outputs.length;
 }
 function receipt(value: unknown): value is Receipt {
   return object(value) && typeof value.token === 'string' && (
