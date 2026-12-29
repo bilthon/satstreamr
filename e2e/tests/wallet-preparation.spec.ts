@@ -5,7 +5,7 @@ import { evidence } from '../support/evidence';
 
 test.use({ trace: 'off' });
 
-// The session UI uses the full balance. Exercise smaller budgets on its loaded wallet modules.
+// Sessions prepare about 30 minutes of payments. Exercise other budgets on its loaded wallet modules.
 function prepare(viewer: Page, budget: number) {
   return viewer.evaluate(async budget => {
     const load = (name: string) => import(performance.getEntriesByType('resource')
@@ -113,3 +113,41 @@ for (const failure of ['before submission', 'lost response', 'local write'] as c
     await evidence('wallet-preparation').page(viewer, failure.replaceAll(' ', '-'));
   });
 }
+
+test('a session prepares half an hour of payments, then refills without interrupting them', async ({ viewer, tutor }) => {
+  test.setTimeout(150_000);
+  let swaps = 0;
+  viewer.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/v1/swap')) swaps++; });
+  await fundViewer(viewer, 20_000);
+  await joinStream(viewer, await startStream(tutor));
+  await expect(viewer.locator('#budget-display')).toHaveText('19999 S');
+  const wallet = () => viewer.evaluate(() => {
+    const { proofs } = JSON.parse(localStorage.getItem('satstreamr_wallet_proofs')!);
+    const groups = JSON.parse(localStorage.getItem('satstreamr_wallet_chunks') ?? '{"groups":[]}').groups.length;
+    return { proofs: proofs.length, groups, characters: Object.values({ ...localStorage }).join('').length };
+  });
+  const joined = await wallet();
+  expect(joined.groups).toBeGreaterThan(170);
+  expect(joined.groups).toBeLessThanOrEqual(180);
+  expect(joined.proofs).toBeLessThan(200);
+  // Discard ready payments except three, as if most of the half hour had passed.
+  const left = await viewer.evaluate(async () => {
+    const url = (part: string) => performance.getEntriesByType('resource').find(e => e.name.includes(part))!.name;
+    const { getProofs, setProofs } = await import(url('/lib/wallet-store.ts'));
+    let ready = 0;
+    setProofs(getProofs().filter((p: { amount: number }) => p.amount !== 2 || ++ready <= 3));
+    const seen: number[] = [];
+    Object.assign(window, { seen });
+    new MutationObserver(() => seen.push(Number(document.querySelector('#budget-display')!.textContent!.replace(/\D/g, ''))))
+      .observe(document.querySelector('#budget-display')!, { childList: true, characterData: true, subtree: true });
+    return getProofs().reduce((sum: number, p: { amount: number }) => sum + p.amount, 0);
+  });
+  await viewer.route('**/v1/swap', async route => { await new Promise(resolve => setTimeout(resolve, 6_000)); await route.continue(); });
+  await expect.poll(async () => (await wallet()).groups, { timeout: 40_000 }).toBeGreaterThan(170);
+  const before = Number(await tutor.locator('#sats-received').innerText());
+  await expect.poll(async () => Number(await tutor.locator('#sats-received').innerText()), { timeout: 25_000 }).toBeGreaterThan(before + 1);
+  const lowest = await viewer.evaluate(() => Math.min(...(window as unknown as { seen: number[] }).seen));
+  expect(lowest).toBeGreaterThan(left - 20); // The balance never appears to drop while the mint splits it.
+  expect(swaps).toBe(2);
+  await evidence('wallet-preparation').text('refill.json', JSON.stringify({ joined, swaps, left, lowest, after: await wallet() }));
+});

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { createApp, nextTick, type App } from 'vue';
+import { InsufficientFundsError } from '../payments/ports.js';
 import RoomApp from './RoomApp.vue';
 import type { RoomServices } from './use-room.js';
 import type { SignalingMessage } from '../types/signaling.js';
@@ -116,7 +117,9 @@ function harness(search = '', balance = 20, options?: { distinctPeers?: boolean 
       hasPendingPayment: () => false,
       hasPendingPreparation: () => false,
       onBalanceChange: vi.fn(fn => { balanceChanged = fn; return unsubscribe; }),
-      prepare: vi.fn<(amount: number) => Promise<number>>().mockResolvedValue(10),
+      prepare: vi.fn<(amount: number, interval: number) => Promise<number>>().mockResolvedValue(10),
+      preparedPayments: vi.fn(() => 10),
+      needsRefill: vi.fn(() => false),
       createSession: vi.fn((transport, options) => { transport.onMessage(() => {}); sessionOptions = options; return scheduler; }),
     },
     createReceiver: vi.fn(callbacks => { receipt = callbacks; return receiver; }),
@@ -242,6 +245,52 @@ it('keeps video mounted and gates debits while a session top-up prepares new chu
   expect(h.canPay()).toBe(true);
   expect(el('session-topup').textContent).toContain('Received 120 S');
   expect(el('remote-video')).toBe(video);
+});
+
+it('refills prepared payments without gating debits, and once more if the mint was unavailable', async () => {
+  vi.useFakeTimers();
+  const h = harness('?session=demo');
+  await acceptViewer(h);
+  h.openChannel();
+  await flush();
+  const { prepare, preparedPayments, needsRefill } = h.services.sender;
+  vi.mocked(prepare).mockClear();
+  const { paid } = h;
+  paid(0, 2, 18);
+  expect(prepare).not.toHaveBeenCalled();
+  vi.mocked(needsRefill).mockReturnValue(true);
+  vi.mocked(preparedPayments).mockReturnValue(4);
+  vi.mocked(prepare).mockRejectedValueOnce(new Error('offline'));
+  paid(1, 4, 16);
+  paid(2, 6, 14);
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(2, 10);
+  expect(h.canPay()).toBe(true);
+  await flush();
+  expect(h.canPay()).toBe(true);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(h.scheduler.stop).not.toHaveBeenCalled();
+});
+
+it('uses the last prepared payment before asking for funds when change cannot cover another', async () => {
+  const h = harness('?session=demo');
+  await acceptViewer(h);
+  h.openChannel();
+  await flush();
+  const { prepare, preparedPayments, needsRefill } = h.services.sender;
+  const { paid } = h;
+  vi.mocked(needsRefill).mockReturnValue(true);
+  vi.mocked(preparedPayments).mockReturnValue(1);
+  vi.mocked(prepare).mockClear().mockResolvedValueOnce(1).mockRejectedValue(new InsufficientFundsError('dust'));
+  paid(0, 2, 5); await flush();
+  paid(1, 4, 3); await flush();
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(h.scheduler.stop).not.toHaveBeenCalled();
+  vi.mocked(preparedPayments).mockReturnValue(0);
+  expect(h.canPay()).toBe(false);
+  paid(2, 6, 3); await flush();
+  expect(h.scheduler.stop).toHaveBeenCalled();
+  expect(h.channel.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'viewer_status', status: 'outOfSats' }));
 });
 
 it('delays the first charge by the free preview on the session', async () => {
@@ -545,7 +594,7 @@ it('requires viewer consent before media, wallet preparation or offer/answer', a
   await vi.advanceTimersByTimeAsync(100);
   await flush();
   expect(h.peer.initMedia).toHaveBeenCalledOnce();
-  expect(h.services.sender.prepare).toHaveBeenCalledWith(2);
+  expect(h.services.sender.prepare).toHaveBeenCalledWith(2, 10);
   expect(h.peer.handleOffer).toHaveBeenCalled();
   expect(loadSession()?.role).toBe('viewer');
 });
@@ -578,7 +627,7 @@ it('honours prior consent from /app and joins without a second prompt', async ()
   h.message(created);
   await flush();
   // Wallet preparation proceeds automatically on the authoritative session info.
-  expect(h.services.sender.prepare).toHaveBeenCalledWith(2);
+  expect(h.services.sender.prepare).toHaveBeenCalledWith(2, 10);
   expect(sessionStorage.getItem('pending_join')).not.toBeNull();
 });
 

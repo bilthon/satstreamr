@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createCashuReceiver, createCashuSender, validateCashuSessionMint } from './cashu-session-payments.js';
 import { checkStreamPayments, listStreamPayments } from './stream-reconciliation.js';
-import { getBalance, onBalanceChange, setProofs, updateWallet } from '../lib/wallet-store.js';
+import { getBalance, getProofs, onBalanceChange, setProofs, updateWallet } from '../lib/wallet-store.js';
 import { getMintUrl } from '../lib/config.js';
 import { paymentKey, readWalletJournal } from '../lib/payment-journal.js';
 import type { DataChannelMessage } from '../types/data-channel.js';
@@ -36,7 +36,7 @@ vi.mock('@cashu/cashu-ts', () => ({
   },
 }));
 
-const proof = (amount: number) => ({ amount, id: 'key', secret: `secret-${amount}`, C: 'point' });
+const proof = (amount: number, secret = `secret-${amount}`) => ({ amount, id: 'key', secret, C: 'point' });
 
 beforeEach(() => {
   const storage = new Map<string, string>();
@@ -164,7 +164,7 @@ describe('session sender', () => {
     const sender = createCashuSender();
     setProofs([proof(11)]);
     sdk.claim.mockResolvedValue({ signatures: [8, 2].map(amount => ({ amount, id: 'key' })) });
-    await sender.prepare(10);
+    await sender.prepare(10, 1);
     const first = sender.createSession({ sendMessage: vi.fn(), onMessage: () => {} }, { sessionId: 'session', intervalSecs: 1, chunkSats: 10 });
     first.start();
     await vi.advanceTimersByTimeAsync(1000);
@@ -190,8 +190,25 @@ describe('session sender', () => {
     validateCashuSessionMint(getMintUrl());
     setProofs([proof(21)]);
     sdk.claim.mockRejectedValue(new Error('offline'));
-    await expect(sender.prepare(10)).rejects.toThrow('Wallet preparation pending');
-    expect(sender.getBalance()).toBe(0);
+    await expect(sender.prepare(10, 1)).rejects.toThrow('Wallet preparation pending');
+    expect(getBalance()).toBe(0);
+    expect(sender.getBalance()).toBe(21); // Reserved for the swap, not spent.
+  });
+
+  it('readies about 30 minutes of payments and asks for more at half', async () => {
+    setProofs(Array.from({ length: 1000 }, (_, i) => proof(8, `p${i}`)));
+    const sender = createCashuSender();
+    expect(await sender.prepare(8, 10)).toBe(180);
+    expect(sender.preparedPayments(8)).toBe(180);
+    expect(sender.needsRefill(8, 10)).toBe(false);
+    setProofs(getProofs().slice(1));
+    expect(await sender.prepare(8, 10)).toBe(179); // No new swap, no new fee.
+    setProofs(getProofs().slice(90));
+    expect(sender.preparedPayments(8)).toBe(89);
+    expect(sender.needsRefill(8, 10)).toBe(true);
+    expect(await sender.prepare(8, 10)).toBe(180);
+    expect(await sender.prepare(8, 600)).toBe(180); // Already more than enough for a slower rate.
+    expect(sdk.claim).not.toHaveBeenCalled();
   });
 
   it('prepares exact chunks and reports nominal paid amounts after ACK', async () => {
@@ -199,7 +216,7 @@ describe('session sender', () => {
     const sender = createCashuSender();
     setProofs([proof(21)]);
     sdk.claim.mockResolvedValue({ signatures: [8, 2, 8, 2].map(amount => ({ amount, id: 'key' })) });
-    expect(await sender.prepare(10)).toBe(2);
+    expect(await sender.prepare(10, 1)).toBe(2);
     expect(sdk.claim).toHaveBeenCalledOnce();
     let incoming: (message: DataChannelMessage) => void = () => {};
     const sent = vi.fn();

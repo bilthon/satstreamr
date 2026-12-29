@@ -23,12 +23,19 @@ export interface SendingSessionOptions {
 }
 
 export interface SessionSender {
+  /** Includes sats the mint is currently splitting, which return when the swap settles. */
   getBalance(): number;
   hasPendingPayment(sessionId: string): boolean;
   hasPendingPreparation(): boolean;
   onBalanceChange(listener: (balance: number) => void): () => void;
-  /** Invoke only after rate consent; returns available payment chunks. */
-  prepare(amountSats: number): Promise<number>;
+  /**
+   * Invoke only after rate consent. Readies about 30 minutes of payments, not the whole balance:
+   * the mint charges for every small proof later spent. Returns the number of payments ready.
+   */
+  prepare(amountSats: number, intervalSecs: number): Promise<number>;
+  preparedPayments(amountSats: number): number;
+  /** True once half of the prepared payments are used. */
+  needsRefill(amountSats: number, intervalSecs: number): boolean;
   createSession(transport: PaymentTransport, options: SendingSessionOptions): SendingSession;
 }
 

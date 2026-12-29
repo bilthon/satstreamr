@@ -9,22 +9,49 @@ import { paymentKey, readWalletJournal } from '../lib/payment-journal.js';
 import { settleReceipt } from './cashu-receipt.js';
 export { MintMismatchError, assertSameMint as validateCashuSessionMint } from '../lib/mint-guard.js';
 
+const PREPARED_SECS = 30 * 60;
+const MIN_PREPARED = 10;
+
+function targetPayments(intervalSecs: number): number {
+  return Math.max(MIN_PREPARED, Math.ceil(PREPARED_SECS / intervalSecs));
+}
+
+function preparedPayments(amount: number): number {
+  const plan = getChunkPlan();
+  return plan.amount === amount ? plan.groups.length : 0;
+}
+
+function getSessionBalance(): number {
+  const reserved = readWalletJournal().preparation?.inputs ?? [];
+  return getBalance() + reserved.reduce((sum, proof) => sum + proof.amount, 0);
+}
+
+function needsRefill(amount: number, intervalSecs: number): boolean {
+  return preparedPayments(amount) < targetPayments(intervalSecs) / 2;
+}
+
 /** Cashu composition: shared session callers never select proofs or encode tokens. */
 export function createCashuSender(): SessionSender {
   const mintUrl = getMintUrl();
   return {
-    getBalance,
+    getBalance: getSessionBalance,
+    preparedPayments,
+    needsRefill,
     hasPendingPreparation: () => readWalletJournal().preparation !== undefined,
     hasPendingPayment: sessionId => readWalletJournal().outgoing[paymentKey(mintUrl, sessionId)]?.pending != null,
-    onBalanceChange,
-    prepare: amount => preSplitProofs(amount),
+    onBalanceChange: listener => onBalanceChange(() => listener(getSessionBalance())),
+    async prepare(amount, intervalSecs) {
+      // Each swap costs a fee, so a reload or reconnection keeps what is already prepared.
+      if (!readWalletJournal().preparation && !needsRefill(amount, intervalSecs)) return preparedPayments(amount);
+      return preSplitProofs(amount, amount * targetPayments(intervalSecs));
+    },
     createSession(transport, options) {
       const key = paymentKey(mintUrl, options.sessionId);
       const saved = readWalletJournal().outgoing[key];
       if (saved?.pending && saved.pending.amount !== options.chunkSats) throw new Error('Pending payment does not match the session rate');
       if (saved) options.onStateChange?.({ chunkId: saved.chunkId, totalSatsPaid: saved.totalSatsPaid });
       return new PaymentScheduler(transport, {
-        getBalance,
+        getBalance: getSessionBalance,
         getPendingPayment: () => readWalletJournal().outgoing[key]?.pending?.token ?? null,
         confirmPayment(chunkId) {
           updateWallet(journal => {

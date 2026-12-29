@@ -1,6 +1,7 @@
 import type { DataChannel } from '../lib/data-channel.js';
 import type { ViewerStatusMessage } from '../types/data-channel.js';
 import type { SendingSession } from '../payments/session-payments.js';
+import { InsufficientFundsError } from '../payments/ports.js';
 import { ConnectionRecovery } from '../lib/connection-recovery.js';
 import { MintMismatchError } from '../lib/mint-guard.js';
 import { saveSession, loadSession, updateSession, clearSession } from '../lib/session-storage.js';
@@ -152,7 +153,8 @@ export function useViewer(room: RoomContext): RoomActions {
   async function preparePayments(): Promise<number> {
     if (preparing) return preparing;
     walletReady = false;
-    preparing = payments.prepare(rate);
+    refillStalled = false;
+    preparing = payments.prepare(rate, interval);
     try {
       const chunks = await preparing;
       if (active()) {
@@ -169,6 +171,26 @@ export function useViewer(room: RoomContext): RoomActions {
       preparing = undefined;
       if (active()) updateBudget(payments.getBalance());
     }
+  }
+
+  // A refill that cannot add payments is not repeated until the last prepared one is used.
+  let refillStalled = false;
+
+  function refillPayments(): void {
+    if (!active() || preparing || !walletReady || !payments.needsRefill(rate, interval)) return;
+    const before = payments.preparedPayments(rate);
+    if (refillStalled && before > 0) return;
+    const attempt = payments.prepare(rate, interval);
+    preparing = attempt;
+    void attempt.then(ready => { refillStalled = ready <= before; }, error => {
+      if (!active()) return;
+      if (error instanceof InsufficientFundsError) {
+        refillStalled = true;
+        if (payments.preparedPayments(rate) > 0) return;
+        scheduler?.stop();
+        waitForFunds();
+      } else room.later(refillPayments, 10_000);
+    }).finally(() => { if (preparing === attempt) preparing = undefined; });
   }
 
   function stopCountdown(): void {
@@ -322,7 +344,7 @@ export function useViewer(room: RoomContext): RoomActions {
           }),
         }, {
           sessionId,
-          canPay: () => active() && state.connection.kind === 'connected' && walletReady && owner === peer && signalingConnected && raw.readyState === 'open' && delivery.canPay(),
+          canPay: () => active() && state.connection.kind === 'connected' && walletReady && owner === peer && signalingConnected && raw.readyState === 'open' && delivery.canPay() && payments.preparedPayments(rate) > 0,
           intervalSecs: interval,
           chunkSats: rate,
           initialDelaySecs,
@@ -357,7 +379,7 @@ export function useViewer(room: RoomContext): RoomActions {
           room.setMintDeadline(null);
           if (!walletReady && payments.getBalance() >= rate) {
             void preparePayments().catch(() => { if (active()) ui.showError('Payment settled. Wallet preparation needs a retry.'); });
-          }
+          } else refillPayments();
         });
         if (payments.hasPendingPayment(sessionId)) scheduler.start();
         else if (saved?.fundingEndsAt !== undefined || (walletReady && payments.getBalance() < rate)) waitForFunds();
@@ -575,7 +597,7 @@ export function useViewer(room: RoomContext): RoomActions {
       const result = await services.deposit(amount, onInvoice, signal);
       if (result === 'paid' && active()) {
         // Settlement survives closing the panel. Preparation must finish before new debits.
-        if (preparing) await preparing;
+        if (preparing) await preparing.catch(() => { /* preparePayments retries below. */ });
         try { await preparePayments(); }
         catch (error) {
           throw new Error(`Deposit credited, but payments could not be prepared: ${error instanceof Error ? error.message : String(error)}`);
