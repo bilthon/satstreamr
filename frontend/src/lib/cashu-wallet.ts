@@ -68,14 +68,14 @@ export async function buildWallet(): Promise<{
 // ---------------------------------------------------------------------------
 
 /** Nutshell rejects swap arrays longer than 1000. Stay under that for inputs and outputs. */
-const SWAP_PROOF_LIMIT = 900;
+export const SWAP_PROOF_LIMIT = 900;
 
-function proofSum(proofs: Proof[]): number {
+export function proofSum(proofs: Proof[]): number {
   return proofs.reduce((sum, proof) => sum + proof.amount, 0);
 }
 
 /** Largest-first split into amounts the active keyset can sign. */
-function decomposeAmount(amount: number, denominations: number[]): number[] {
+export function decomposeAmount(amount: number, denominations: number[]): number[] {
   const denoms = [...denominations].filter((denom) => denom > 0).sort((a, b) => b - a);
   const parts: number[] = [];
   let rest = amount;

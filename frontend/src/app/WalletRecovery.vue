@@ -8,7 +8,8 @@ const status = ref(props.recovery.status());
 onUnmounted(props.recovery.subscribe(() => { status.value = props.recovery.status(); }));
 
 const dialog = useTemplateRef<HTMLDialogElement>('dialog');
-const view = ref<'closed' | 'words' | 'restore'>('closed');
+const view = ref<'closed' | 'words' | 'restore' | 'migrate'>('closed');
+const quote = ref<{ amount: number; fee: number }>();
 const shown = ref<string[]>([]);
 const words = ref('');
 const mint = ref(props.recovery.mintUrl);
@@ -17,7 +18,7 @@ const busy = ref(false);
 const error = ref('');
 const notice = ref('');
 
-async function open(next: 'words' | 'restore') {
+async function open(next: 'words' | 'restore' | 'migrate') {
   notice.value = error.value = '';
   shown.value = next === 'words' ? props.recovery.words().split(' ') : [];
   view.value = next;
@@ -37,6 +38,34 @@ function confirmSaved() {
     close();
   } catch { error.value = 'Could not save this in your browser. Your words are still valid.'; }
 }
+async function startMigration() {
+  if (busy.value) return;
+  quote.value = undefined;
+  await open('migrate');
+  await checkFee();
+}
+async function checkFee() {
+  busy.value = true;
+  error.value = '';
+  try { quote.value = await props.recovery.quoteMigration(); }
+  catch { error.value = 'Could not check the fee with the mint. Your sats have not moved.'; }
+  finally { busy.value = false; }
+}
+async function migrate() {
+  if (busy.value || !quote.value) return;
+  busy.value = true;
+  error.value = '';
+  try {
+    const { moved, alreadySpent } = await props.recovery.migrate(quote.value.fee);
+    busy.value = false;
+    close();
+    notice.value = `${formatSats(moved)} sats are now covered by your recovery phrase.`
+      + (alreadySpent ? ` ${formatSats(alreadySpent)} sats had already been spent and were removed from your balance.` : '');
+  } catch {
+    quote.value = undefined;
+    error.value = 'Not finished. No sats were lost. If a pending preparation appears on this page, recover it, then try again.';
+  } finally { busy.value = false; }
+}
 async function restore() {
   if (busy.value) return;
   busy.value = true;
@@ -55,13 +84,15 @@ async function restore() {
 </script>
 
 <template>
-  <section id="wallet-recovery" class="card stack gap-10" :class="status.phrase === 'unsaved' && status.hasFunds ? 'orange' : 'outline'" aria-labelledby="recovery-title">
+  <section id="wallet-recovery" class="card stack gap-10" :class="(status.phrase === 'unsaved' && status.hasFunds) || status.uncovered ? 'orange' : 'outline'" aria-labelledby="recovery-title">
     <h2 id="recovery-title" style="font-size: 18px">Wallet recovery</h2>
-    <p v-if="status.phrase === 'missing'" class="small muted">This wallet was created before recovery phrases, so its sats exist only in this browser. It gets a phrase once its balance is zero.</p>
+    <p v-if="status.phrase === 'missing'" class="small muted">A recovery phrase could not be saved in this browser. Your sats exist only here. Check browser storage and reload.</p>
     <p v-else-if="status.phrase === 'unsaved'" class="small" :class="{ muted: !status.hasFunds }">Your sats live only in this browser. Write down 12 words to recover them if you lose it.</p>
     <p v-else class="small muted">Your 12 words and the mint URL can recover this wallet on another device.</p>
+    <p v-if="status.uncovered" id="uncovered" class="note amber">{{ formatSats(status.uncovered) }} sats are older than your recovery phrase, so it cannot restore them yet.</p>
     <div class="row gap-10">
-      <button v-if="status.phrase !== 'missing'" type="button" class="btn btn-sm" :class="status.phrase === 'unsaved' ? 'btn-primary' : 'btn-ghost'" @click="open('words')">Show recovery phrase</button>
+      <button v-if="status.uncovered" type="button" class="btn btn-primary btn-sm" @click="startMigration">Cover older sats</button>
+      <button v-if="status.phrase !== 'missing'" type="button" class="btn btn-sm" :class="status.phrase === 'unsaved' && !status.uncovered ? 'btn-primary' : 'btn-ghost'" @click="open('words')">Show recovery phrase</button>
       <button v-if="status.canRestore" type="button" class="btn btn-ghost btn-sm" @click="open('restore')">Restore a wallet</button>
     </div>
     <p id="recovery-notice" class="note neutral" role="status" :hidden="!notice">{{ notice }}</p>
@@ -78,6 +109,22 @@ async function restore() {
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
         <button v-if="status.phrase === 'unsaved'" type="button" class="btn btn-primary" @click="confirmSaved">I wrote them down</button>
         <button type="button" class="btn btn-ghost" @click="close">Close</button>
+      </template>
+      <template v-else-if="view === 'migrate'">
+        <h2 id="recovery-dialog-title" style="font-size: 22px">Cover older sats</h2>
+        <p class="small muted">The mint exchanges your older sats for new ones that your recovery phrase can restore. They stay in this wallet.</p>
+        <div v-if="quote" class="kv">
+          <div><span>Mint fee</span><span id="migration-fee">{{ formatSats(quote.fee) }} <span class="sat">S</span></span></div>
+          <div><span>Covered after the exchange</span><span>{{ formatSats(quote.amount) }} <span class="sat">S</span></span></div>
+        </div>
+        <p v-if="quote && !quote.amount" class="note neutral">These sats cannot be exchanged now. They may be part of a payment in progress, or be worth less than the fee.</p>
+        <p class="small muted" role="status">{{ busy ? (quote ? 'Exchanging with the mint. Keep this tab open.' : 'Checking the fee with the mint…') : '' }}</p>
+        <p v-if="error" class="error-text" role="alert">{{ error }}</p>
+        <div class="row gap-10">
+          <button type="button" class="btn btn-ghost" :disabled="busy" @click="close">Cancel</button>
+          <button v-if="quote?.amount" type="button" class="btn btn-primary grow" :disabled="busy" @click="migrate">Exchange</button>
+          <button v-else-if="error" type="button" class="btn btn-primary grow" :disabled="busy" @click="checkFee">Try again</button>
+        </div>
       </template>
       <form v-else-if="view === 'restore'" class="stack gap-16" @submit.prevent="restore">
         <h2 id="recovery-dialog-title" style="font-size: 22px">Restore a wallet</h2>
