@@ -49,6 +49,7 @@ An existing wallet gets its words on the first visit. Its balance does not chang
 - Each swap handles up to 900 proofs and uses the preparation record, so an interrupted swap is recovered with **Recover preparation** and the rest continues on the next attempt.
 - Proofs the mint reports as `SPENT` are removed from the balance and reported. `PENDING` proofs stay.
 - Sats worth less than their fee stay uncovered.
+- Chrome allows about 5 million characters per origin. A 0.4.1 wallet with 10,000 proofs uses most of it, so the uncovered list stores 12 characters per proof, and the prepared payment cache is dropped if the words do not fit. The words are only shown once stored.
 - Unfinished older operations may add uncovered sats later. The option appears again.
 
 Run `cd e2e && npx playwright test tests/deterministic-outputs.spec.ts -g 'older sats|already spent'`.

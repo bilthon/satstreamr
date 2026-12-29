@@ -2,7 +2,7 @@ import { CashuMint, CashuWallet, OutputData, type MintKeys, type Proof } from '@
 import { mnemonicToSeedWebcrypto, validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { getMintUrl } from './config.js';
-import { mintRequest } from './mint-outputs.js';
+import { withinRateLimit } from './mint-outputs.js';
 import { supportedKeyset } from './payment-journal.js';
 
 interface Finding {
@@ -15,17 +15,6 @@ interface Finding {
 // tells us which counters were reserved without ever receiving a signature.
 type Search = { gapLimit: number } | { start: number; count: number };
 const counterLimit = 2 ** 31;
-
-// Public mints limit requests per minute, and a full search needs dozens.
-async function withinRateLimit<T>(request: () => Promise<T>): Promise<T> {
-  for (let attempt = 1; ; attempt++) {
-    try { return await mintRequest(request()); }
-    catch (error) {
-      if (attempt === 10 || !(error instanceof Error) || !('status' in error) || error.status !== 429) throw error;
-      await new Promise(resolve => setTimeout(resolve, 10_000));
-    }
-  }
-}
 
 async function scanBatch(wallet: CashuWallet, seed: Uint8Array, keys: MintKeys, start: number, count: number) {
   const batch = OutputData.createDeterministicData(0, seed, start, keys, Array(count).fill(0));

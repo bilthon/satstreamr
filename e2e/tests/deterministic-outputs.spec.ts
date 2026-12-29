@@ -328,6 +328,34 @@ test('an existing wallet moves its older sats to the phrase and restores them el
   await evidence('nut13').text('migration.json', JSON.stringify({ before: balance, deposited: 100, fee, after: migrated.balance, swaps }));
 });
 
+test('a wallet of ten thousand small proofs gets its words and moves within browser storage limits', async ({ viewer }) => {
+  test.setTimeout(240_000);
+  await fundViewer(viewer, 20_000);
+  await viewer.evaluate(async () => {
+    const url = performance.getEntriesByType('resource').find(e => e.name.includes('/lib/cashu-wallet.ts'))!.name;
+    await (await import(url)).preSplitProofs(2);
+    // Release 0.4.1 stored a plain list.
+    localStorage.setItem('satstreamr_wallet_proofs', JSON.stringify(JSON.parse(localStorage.getItem('satstreamr_wallet_proofs')!).proofs));
+  });
+  await viewer.reload();
+  const before = await viewer.evaluate(() => {
+    const raw = localStorage.getItem('satstreamr_wallet_proofs')!;
+    const { proofs, derivation } = JSON.parse(raw);
+    return { count: proofs.length, sats: proofs.reduce((s: number, p: { amount: number }) => s + p.amount, 0), listed: derivation?.uncovered.length, characters: raw.length };
+  });
+  expect(before.count).toBeGreaterThan(9900);
+  expect(before.listed).toBe(before.count);
+  await viewer.getByRole('button', { name: 'Cover older sats' }).click();
+  await viewer.locator('#migration-fee').waitFor({ timeout: 60_000 });
+  const fee = Number((await viewer.locator('#migration-fee').innerText()).replace(/\D/g, ''));
+  await viewer.getByRole('button', { name: 'Exchange', exact: true }).click();
+  await expect(viewer.locator('#recovery-notice')).toContainText('now covered', { timeout: 120_000 });
+  const after = await holdings(viewer);
+  expect(after.balance).toBe(before.sats - fee);
+  await expect(viewer.locator('#uncovered')).toHaveCount(0);
+  await evidence('nut13').text('large-migration.json', JSON.stringify({ before, fee, after: after.balance }));
+});
+
 test('sats already spent elsewhere do not block moving the rest', async ({ viewer, browser, contextOptions }) => {
   await fundViewer(viewer, 100);
   const copy = await viewer.evaluate(() => localStorage.getItem('satstreamr_wallet_proofs')!);

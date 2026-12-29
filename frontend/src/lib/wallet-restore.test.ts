@@ -62,6 +62,23 @@ it('keeps every sat of a wallet saved as a plain proof list', () => {
   expect(readWalletJournal()).toMatchObject({ version: 2, proofs, derivation: { uncovered: ['s1', 's4'] } });
 });
 
+it('adds words to a wallet that nearly fills browser storage', () => {
+  const proofs = Array.from({ length: 200 }, (_, i) => ({ id: a, amount: 2, secret: `${i}`.padStart(12, '0') + 'f'.repeat(52), C: 'c'.repeat(66) }));
+  const chunks = JSON.stringify({ amount: 2, groups: proofs.map(p => [p.secret]) });
+  storage.set(key, JSON.stringify(proofs));
+  storage.set('satstreamr_wallet_chunks', chunks);
+  const limit = storage.get(key)!.length + chunks.length + 500;
+  vi.spyOn(localStorage, 'setItem').mockImplementation((name, value) => {
+    const others = [...storage].reduce((sum, [k, v]) => sum + (k === name ? 0 : v.length), 0);
+    if (others + value.length > limit) throw new DOMException('full', 'QuotaExceededError');
+    storage.set(name, value);
+  });
+  ensureSeed();
+  const journal = readWalletJournal();
+  expect(journal.proofs).toEqual(proofs);
+  expect(uncoveredProofs(journal)).toHaveLength(200);
+});
+
 it('moves records saved under the old proxy URL to the mint itself', () => {
   storage.set(key, JSON.stringify({ ...legacy,
     deposits: [{ mint: 'https://satstreamr.com/mint', quote: 'q', amount: 8, plan: null }],

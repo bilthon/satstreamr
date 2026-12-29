@@ -1,10 +1,10 @@
 import type { CashuWallet, MintKeys, Proof } from '@cashu/cashu-ts';
 import { buildWallet, decomposeAmount, proofSum, recoverPreparation, SWAP_PROOF_LIMIT } from './cashu-wallet.js';
-import { mintRequest } from './mint-outputs.js';
+import { mintRequest, withinRateLimit } from './mint-outputs.js';
 import { readWalletJournal } from './payment-journal.js';
 import { requireWalletOwner } from './wallet-ownership.js';
 import { reservePreparation, settlePreparation } from './wallet-preparation.js';
-import { uncoveredProofs, walletSecrets } from './wallet-seed.js';
+import { secretKey, uncoveredProofs, walletSecrets } from './wallet-seed.js';
 import { updateWallet } from './wallet-store.js';
 
 export interface MigrationQuote {
@@ -12,14 +12,26 @@ export interface MigrationQuote {
   fee: number;
 }
 
+// The quote already asked about every proof. Asking again would double the load on a public mint.
+const known = new Map<string, string>();
+
+async function loadStates(wallet: CashuWallet, proofs: Proof[]): Promise<void> {
+  const missing = proofs.filter(proof => !known.has(proof.secret));
+  for (let i = 0; i < missing.length; i += 100) {
+    const part = missing.slice(i, i + 100);
+    const states = await withinRateLimit(() => wallet.checkProofsStates(part));
+    if (states.length !== part.length) throw new Error('Incomplete proof states');
+    part.forEach((proof, j) => known.set(proof.secret, states[j]!.state));
+  }
+}
+
 /** Splits usable proofs into swaps. Spent and pending proofs cannot be moved. */
 async function inspect() {
   requireWalletOwner();
   const { wallet, mintKeys }: { wallet: CashuWallet; mintKeys: MintKeys } = await mintRequest(buildWallet());
   const uncovered = uncoveredProofs(readWalletJournal()).sort((a, b) => b.amount - a.amount);
-  const states = uncovered.length ? await mintRequest(wallet.checkProofsStates(uncovered)) : [];
-  if (states.length !== uncovered.length) throw new Error('Incomplete proof states');
-  const having = (state: string) => uncovered.filter((_, i) => states[i]?.state === state);
+  await loadStates(wallet, uncovered);
+  const having = (state: string) => uncovered.filter(proof => known.get(proof.secret) === state);
   const usable = having('UNSPENT');
   const batches: { inputs: Proof[]; amount: number; fee: number }[] = [];
   for (let i = 0; i < usable.length; i += SWAP_PROOF_LIMIT) {
@@ -32,6 +44,7 @@ async function inspect() {
 }
 
 export async function quoteMigration(): Promise<MigrationQuote> {
+  known.clear();
   await recoverPreparation();
   const { batches } = await inspect();
   return {
@@ -58,8 +71,8 @@ export async function migrateProofs(maxFee: number): Promise<{ moved: number; al
     journal.proofs = journal.proofs.filter(proof => !gone.has(proof.secret));
     const { derivation } = journal;
     if (!derivation?.uncovered) return;
-    const held = walletSecrets(journal);
-    derivation.uncovered = derivation.uncovered.filter(secret => held.has(secret));
+    const held = new Set([...walletSecrets(journal)].map(secretKey));
+    derivation.uncovered = derivation.uncovered.filter(key => held.has(key));
     if (!derivation.uncovered.length) delete derivation.uncovered;
   });
   return { moved, alreadySpent: proofSum(spent) };

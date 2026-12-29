@@ -9,7 +9,8 @@ export function walletPage(mount: () => void, unmount: () => void): void {
   const release = claimWallet(access => {
     if (access === 'owner') {
       // An unreadable journal or full storage must not hide the app. The wallet reports those itself.
-      try { ensureSeed(); } catch { /* No seed was created. */ }
+      try { ensureSeed(); }
+      catch (error) { console.error('[wallet] recovery phrase not saved:', error instanceof Error ? error.name : 'unknown error'); }
       mount();
       mounted = true;
     } else {

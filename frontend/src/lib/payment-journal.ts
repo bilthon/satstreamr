@@ -48,7 +48,7 @@ export interface DerivationState {
   words: string;
   /** The user confirmed writing the words down. */
   saved?: true;
-  /** Secrets of proofs created before the words existed. The words cannot restore these. */
+  /** Keys (see secretKey) of proofs created before the words existed. The words cannot restore these. */
   uncovered?: string[];
   next: Record<string, number>;
 }

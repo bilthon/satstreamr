@@ -11,6 +11,17 @@ export async function mintRequest<T>(operation: Promise<T>): Promise<T> {
   } finally { clearTimeout(timer); }
 }
 
+// Public mints limit requests per minute, and a full search needs dozens.
+export async function withinRateLimit<T>(request: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await mintRequest(request()); }
+    catch (error) {
+      if (attempt === 10 || !(error instanceof Error) || !('status' in error) || error.status !== 429) throw error;
+      await new Promise(resolve => setTimeout(resolve, 10_000));
+    }
+  }
+}
+
 export function saveOutputs(keys: MintKeys, outputs: OutputData[]): ClaimPlan {
   return { keys, outputs: outputs.map(output => ({
     message: output.blindedMessage, factor: output.blindingFactor.toString(), secret: Array.from(output.secret),
