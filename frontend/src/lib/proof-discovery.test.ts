@@ -91,33 +91,45 @@ it.each([
   { ...reply(active, 0), signatures: [{ id: active, amount: 2 }] },
 ])('rejects mismatched or duplicate restoration data %#', async response => {
   sdk.restore.mockResolvedValueOnce(response);
-  await expect(discoverProofs(phrase, { start: 0, count: 2 })).rejects.toThrow('incomplete');
+  await expect(discoverProofs(phrase, { start: 0, count: 2 })).rejects.toThrow('interrupted');
   expect(sdk.states).not.toHaveBeenCalled();
 });
 
 it.each([{ states: [] }, { states: [{ state: 'UNKNOWN' }] }])('rejects missing or unknown proof states %#', async ({ states }) => {
   sdk.restore.mockResolvedValueOnce(reply(active, 0));
   sdk.states.mockResolvedValueOnce(states);
-  await expect(discoverProofs(phrase)).rejects.toThrow('incomplete');
+  await expect(discoverProofs(phrase)).rejects.toThrow('interrupted');
 });
 
 it('discards partial results and masks SDK errors before an independent retry', async () => {
   sdk.restore.mockResolvedValueOnce(reply(active, 0)).mockRejectedValueOnce(new Error('sensitive response'));
   sdk.states.mockResolvedValueOnce([{ state: 'UNSPENT' }]);
-  await expect(discoverProofs(phrase)).rejects.toThrow(/^Discovery incomplete\. Check the mint and retry\.$/);
+  await expect(discoverProofs(phrase)).rejects.toThrow(/^Search interrupted\. Nothing was changed\. Check your connection and try again\.$/);
   expect((await discoverProofs(phrase)).findings).toEqual([]);
 });
 
-it('rejects invalid words, invalid ranges and other mints before network access', async () => {
+it('rejects invalid words and invalid ranges before network access', async () => {
   await expect(discoverProofs('invalid')).rejects.toThrow('phrase');
   await expect(discoverProofs(phrase, { start: 2 ** 31 - 1, count: 2 })).rejects.toThrow('range');
-  sdk.mint.mockReturnValue('https://other.invalid');
-  await expect(discoverProofs(phrase)).rejects.toThrow('Verification only');
   expect(sdk.keysets).not.toHaveBeenCalled();
 });
 
 it('does not omit unsupported historical sat keysets', async () => {
   sdk.keysets.mockResolvedValue({ keysets: [{ id: '02' + 'aa'.repeat(32), unit: 'sat', active: false }] });
-  await expect(discoverProofs(phrase)).rejects.toThrow('incomplete');
+  await expect(discoverProofs(phrase)).rejects.toThrow('interrupted');
   expect(sdk.restore).not.toHaveBeenCalled();
+});
+
+it('waits and continues when the mint limits the request rate', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    sdk.restore.mockRejectedValueOnce(Object.assign(new Error(), { status: 429 })).mockResolvedValueOnce(reply(active, 0));
+    sdk.states.mockResolvedValueOnce([{ state: 'UNSPENT' }]);
+    const search = discoverProofs(phrase, { gapLimit: 1 });
+    while (!sdk.restore.mock.calls.length) await new Promise(resolve => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(sdk.restore).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await search).findings).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
 });

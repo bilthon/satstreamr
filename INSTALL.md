@@ -30,18 +30,16 @@ the frontend and reverse-proxying the signaling WebSocket server.
 
 ## 1. Build the frontend
 
-Clone the repo and build the static assets. Set `VITE_MINT_URL` and
-`VITE_SIGNALING_URL` at build time so the app knows where to reach the
-mint and signaling server in production.
+Clone the repo and build the static assets. The mint is fixed in
+`frontend/src/lib/config.ts` (`MINT_URL`). Browsers connect to it directly.
+Set `VITE_SIGNALING_URL` only if signaling is not at `wss://{host}/ws`.
 
 ```bash
 sudo git clone https://github.com/bilthon/satstreamr.git /opt/satstreamr
 cd /opt/satstreamr/frontend
 npm ci
 
-# Both the mint and signaling server are proxied through nginx,
-# so the defaults ({origin}/mint and wss://{host}/ws) work out
-# of the box. No VITE_ env vars needed.
+# Signaling is proxied through nginx, so no VITE_ env vars are needed.
 npm run build
 ```
 
@@ -157,6 +155,7 @@ server {
     }
 
     # --- Cashu mint (reverse proxy) ---
+    # Only for clients still running a release that used {origin}/mint.
     # Proxies mint API calls to the remote mint so the browser treats them
     # as same-origin, avoiding CORS issues.
     location /mint/ {
@@ -303,6 +302,5 @@ Do not replace the existing `/ws` or `/mint/` locations. Only add the `www` serv
 
 | Variable | Set at | Default | Description |
 |---|---|---|---|
-| `VITE_MINT_URL` | build time | `{origin}/mint` | Cashu mint URL (override only if not proxied through nginx) |
 | `VITE_SIGNALING_URL` | build time | `wss://{host}/ws` | Signaling WebSocket URL (override only if not proxied through nginx) |
 | `PORT` | runtime (signaling) | `8080` | Signaling server listen port |

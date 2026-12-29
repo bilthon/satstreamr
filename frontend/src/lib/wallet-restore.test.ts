@@ -1,20 +1,21 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { generateMnemonic, mnemonicToSeedSync } from '@scure/bip39';
+import { generateMnemonic, validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { seedFingerprint } from './output-plan.js';
-import { readWalletJournal, walletExists } from './payment-journal.js';
-import { revealPhrase, vaultStatus } from './seed-vault.js';
+import { MINT_URL } from './config.js';
+import { readWalletJournal } from './payment-journal.js';
 import { restoreWallet } from './wallet-restore.js';
+import { confirmWordsSaved, ensureSeed, recoveryWords } from './wallet-seed.js';
 
 const scan = vi.hoisted(() => vi.fn());
 vi.mock('./proof-discovery.js', () => ({ discoverProofs: scan }));
 vi.mock('./wallet-ownership.js', () => ({ requireWalletOwner: vi.fn() }));
 const mint = 'http://127.0.0.1:13338';
 const words = generateMnemonic(wordlist, 128);
-const password = 'a new local password';
+const key = 'satstreamr_wallet_proofs';
 const [a, b] = ['00aaaaaaaaaaaaaa', '00bbbbbbbbbbbbbb'];
 const found = (id: string, counter: number, amount: number, state: string) =>
   ({ counter, state, proof: { id, amount, secret: `${id}-${counter}`, C: 'point' } });
+const legacy = { version: 1, proofs: [], receipts: {}, outgoing: {} };
 let storage: Map<string, string>;
 beforeEach(() => {
   vi.stubEnv('VITE_MINT_URL', mint);
@@ -30,44 +31,64 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-it('credits only unspent proofs and resumes each keyset after its last signature', async () => {
-  expect(await restoreWallet({ words: `  ${words.replaceAll(' ', '\n')} `, mint, password })).toEqual({ restored: 10, pending: 16 });
+it('gives an empty wallet 12 valid words once and remembers that they were saved', () => {
+  ensureSeed();
+  const created = recoveryWords();
+  expect(validateMnemonic(created, wordlist) && created.split(' ').length === 12).toBe(true);
+  confirmWordsSaved();
+  ensureSeed();
+  expect(recoveryWords() === created).toBe(true);
+  expect(readWalletJournal().derivation?.saved).toBe(true);
+});
+
+it('does not promise recovery for older random proofs until they are gone', () => {
+  const old = { ...legacy, proofs: [{ id: a, amount: 1, secret: 's', C: 'c' }] };
+  storage.set(key, JSON.stringify(old));
+  ensureSeed();
+  expect(readWalletJournal()).toEqual(old);
+  storage.set(key, JSON.stringify(legacy));
+  ensureSeed();
+  expect(readWalletJournal().derivation).toBeDefined();
+});
+
+it('moves records saved under the old proxy URL to the mint itself', () => {
+  storage.set(key, JSON.stringify({ ...legacy,
+    deposits: [{ mint: 'https://satstreamr.com/mint', quote: 'q', amount: 8, plan: null }],
+    receipts: { '["https://satstreamr.com/mint","abc123",0]': { kind: 'credited', token: 't', amount: 1 } } }));
+  const journal = readWalletJournal();
+  expect(journal.deposits?.[0]?.mint).toBe(MINT_URL);
+  expect(Object.keys(journal.receipts)).toEqual([JSON.stringify([MINT_URL, 'abc123', 0])]);
+});
+
+it('credits only unspent proofs, resumes each keyset after its last signature and keeps unpaid invoices', async () => {
+  const deposits = [{ mint, quote: 'q', amount: 8, plan: null }];
+  storage.set(key, JSON.stringify({ ...legacy, deposits }));
+  ensureSeed();
+  expect(await restoreWallet({ words: `  ${words.toUpperCase().replaceAll(' ', '\n')} `, mint: `${mint}/` })).toEqual({ restored: 10, pending: 16 });
   const journal = readWalletJournal();
   expect(journal.proofs.map(p => p.amount)).toEqual([8, 2]);
-  expect(journal.derivation).toEqual({ mint, seedId: await seedFingerprint(mnemonicToSeedSync(words)), next: { [a]: 8, [b]: 2 } });
-  expect(await revealPhrase(password) === words).toBe(true);
-  await expect(restoreWallet({ words, mint, password })).rejects.toThrow('empty wallet');
+  expect(journal.derivation).toEqual({ mint, words, saved: true, next: { [a]: 8, [b]: 2 } });
+  expect(journal.deposits).toEqual(deposits);
+  await expect(restoreWallet({ words, mint })).rejects.toThrow('still holds funds');
   expect(readWalletJournal()).toEqual(journal);
 });
 
 it.each([
-  ['no activity', { }, () => scan.mockResolvedValue({ findings: [] })],
-  ['an interrupted scan', { }, () => scan.mockRejectedValue(new Error('Discovery incomplete'))],
-  ['another mint', { mint: 'https://other.test' }, () => {}],
-  ['a short password', { password: 'short' }, () => {}],
-])('leaves the wallet empty after %s', async (_, options, arrange) => {
-  arrange();
-  await expect(restoreWallet({ words, mint, password, ...options })).rejects.toThrow();
-  expect(storage.size).toBe(0);
-});
-
-it('removes the saved phrase if the wallet cannot be stored, then allows a retry', async () => {
-  const write = localStorage.setItem.bind(localStorage);
-  const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
-    if (key === 'satstreamr_wallet_proofs') throw new Error('quota');
-    write(key, value);
-  });
-  await expect(restoreWallet({ words, mint, password })).rejects.toThrow('quota');
-  expect([walletExists(), vaultStatus()]).toEqual([false, 'empty']);
-  spy.mockRestore();
-  expect(await restoreWallet({ words, mint, password })).toMatchObject({ restored: 10 });
-});
-
-it('does not overwrite a wallet created during the scan', async () => {
-  scan.mockImplementation(async () => {
-    storage.set('satstreamr_wallet_proofs', '[]');
+  ['no activity', mint, () => scan.mockResolvedValue({ findings: [] })],
+  ['an interrupted scan', mint, () => scan.mockRejectedValue(new Error('interrupted'))],
+  ['another mint', 'https://other.test', () => {}],
+  ['an invalid URL', 'mint', () => {}],
+  ['full storage', mint, () => vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); })],
+  ['a deposit started during the scan', mint, () => scan.mockImplementation(async () => {
+    const journal = JSON.parse(storage.get(key)!);
+    journal.proofs = [{ id: a, amount: 1, secret: 's', C: 'c' }];
+    storage.set(key, JSON.stringify(journal));
     return { findings: [found(a, 0, 1, 'UNSPENT')] };
-  });
-  await expect(restoreWallet({ words, mint, password })).rejects.toThrow('empty wallet');
-  expect([...storage]).toEqual([['satstreamr_wallet_proofs', '[]']]);
+  })],
+])('keeps the existing words after %s', async (_, url, arrange) => {
+  ensureSeed();
+  const original = recoveryWords();
+  arrange();
+  await expect(restoreWallet({ words, mint: url })).rejects.toThrow();
+  expect(recoveryWords() === original).toBe(true);
 });

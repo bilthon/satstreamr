@@ -1,5 +1,6 @@
 import type { MintKeys, Proof, SerializedBlindedMessage } from '@cashu/cashu-ts';
 
+import { LEGACY_MINT_URL, MINT_URL } from './config.js';
 import { requireWalletOwner } from './wallet-ownership.js';
 
 export interface ClaimPlan {
@@ -43,7 +44,9 @@ export interface PendingWithdrawal extends WithdrawalQuote {
 }
 export interface DerivationState {
   mint: string;
-  seedId: string;
+  words: string;
+  /** The user confirmed writing the words down. */
+  saved?: true;
   next: Record<string, number>;
 }
 type WalletFormat = { version: 1; derivation?: never } | { version: 2; derivation: DerivationState };
@@ -62,8 +65,8 @@ const natural = (value: unknown): value is number => typeof value === 'number' &
 const strings = (value: unknown): value is Record<string, string> => object(value) && Object.values(value).every(item => typeof item === 'string');
 export const supportedKeyset = (id: string) => /^(00[0-9a-f]{14}|01[0-9a-f]{64})$/.test(id);
 function derivation(value: unknown): value is DerivationState {
-  return object(value) && typeof value.mint === 'string' && typeof value.seedId === 'string'
-    && /^[0-9a-f]{64}$/.test(value.seedId) && object(value.next)
+  return object(value) && typeof value.mint === 'string' && typeof value.words === 'string'
+    && /^([a-z]+ ){11}[a-z]+$/.test(value.words) && (value.saved === undefined || value.saved === true) && object(value.next)
     && Object.entries(value.next).every(([id, next]) => supportedKeyset(id) && natural(next) && next <= 2 ** 31);
 }
 function proof(value: unknown): value is Proof {
@@ -120,7 +123,7 @@ export function readWalletJournal(): WalletJournal {
   const raw = localStorage.getItem(STORAGE_KEY);
   if (raw === null) return { version: 1, proofs: [], receipts: {}, outgoing: {} };
   let value: unknown;
-  try { value = JSON.parse(raw); }
+  try { value = JSON.parse(raw.replaceAll(LEGACY_MINT_URL, MINT_URL)); }
   catch { throw new Error('Invalid wallet journal JSON. Stored funds have not been overwritten.'); }
   if (Array.isArray(value) && value.every(proof)) return { version: 1, proofs: value, receipts: {}, outgoing: {} };
   if (object(value) && Array.isArray(value.proofs) && value.proofs.every(proof)
@@ -136,17 +139,6 @@ export function readWalletJournal(): WalletJournal {
     if (value.version === 2 && derivation(value.derivation)) return { version: 2, derivation: value.derivation, ...data };
   }
   throw new Error('Invalid wallet journal. Payments are disabled; stored funds have not been overwritten.');
-}
-
-export function walletExists(): boolean {
-  return localStorage.getItem(STORAGE_KEY) !== null;
-}
-
-export function initializeDerivation(state: DerivationState, proofs: Proof[] = []): void {
-  if (!import.meta.env.DEV || walletExists() || !derivation(state)) {
-    throw new Error('A fresh verification wallet is required');
-  }
-  writeWalletJournal({ version: 2, proofs, receipts: {}, outgoing: {}, derivation: state });
 }
 
 export function writeWalletJournal(journal: WalletJournal): void {

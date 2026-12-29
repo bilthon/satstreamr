@@ -6,30 +6,18 @@ import { evidence } from '../support/evidence';
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 
-// Disposable contexts only. The clean-profile test transfers only the words in memory.
-async function unlock(page: Page, mode: 'create' | 'resume', password = 'disposable regtest only') {
-  await page.evaluate(async ({ mode, password }) => {
-    const vault = await import('/src/lib/seed-vault.ts');
-    const url = performance.getEntriesByType('resource').find(e => e.name.includes('/lib/output-plan.ts'))!.name;
-    const { withVerificationSeed } = await import(url);
-    if (mode === 'create') {
-      const draft = vault.createSeedDraft();
-      await draft.save(draft.phrase, password, new AbortController().signal);
-    }
-    await new Promise<void>((ready, reject) => {
-      vault.withWalletSeed(password, (seed: Uint8Array) => withVerificationSeed(seed, mode, () =>
-        new Promise<void>(resolve => {
-          window.addEventListener('pagehide', () => resolve(), { once: true });
-          ready();
-        }))).catch(() => reject(new Error('Cannot unlock test wallet')));
-    });
-  }, { mode, password });
+// Disposable regtest wallets only. Words move between test profiles in memory.
+async function recoveryWords(page: Page): Promise<string> {
+  await page.getByRole('button', { name: 'Show recovery phrase' }).click();
+  const words = await page.locator('#recovery-words li').allTextContents();
+  expect(words.length === 12).toBe(true);
+  await page.locator('#recovery').getByRole('button', { name: 'Close', exact: true }).click();
+  return words.join(' ');
 }
 
 test('clean discovery finds a paid deposit across the old 1200-counter boundary', async ({ viewer, page }) => {
   test.setTimeout(120_000);
   await viewer.locator('#wallet-btn').waitFor();
-  await unlock(viewer, 'create');
   // Simulate an unused reservation range before the first successful issuance.
   await viewer.evaluate(async () => {
     const { buildWallet } = await import('/src/lib/cashu-wallet.ts');
@@ -40,17 +28,18 @@ test('clean discovery finds a paid deposit across the old 1200-counter boundary'
     });
   });
   await fundViewer(viewer, 100);
-  const words = await viewer.evaluate(async () => (await import('/src/lib/seed-vault.ts')).revealPhrase('disposable regtest only'));
+  const words = await recoveryWords(viewer);
   await viewer.context().close();
   await page.goto('https://consumer.localhost:5174/app');
   const coverage = await page.evaluate(async phrase => {
     const { discoverProofs } = await import('/src/lib/proof-discovery.ts');
+    const before = localStorage.getItem('satstreamr_wallet_proofs');
     const narrow = await discoverProofs(phrase, { gapLimit: 1199 });
     const { findings, endExclusive } = await discoverProofs(phrase);
     let unspent = 0;
     for (const { proof, state } of findings) if (state === 'UNSPENT') unspent += proof.amount;
     return { narrow: narrow.findings.length, signed: findings.length, unspent, ends: Object.values(endExclusive),
-      clean: !localStorage.getItem('satstreamr_wallet_proofs') };
+      clean: localStorage.getItem('satstreamr_wallet_proofs') === before };
   }, words);
   expect(coverage).toMatchObject({ narrow: 0, signed: 3, unspent: 100, clean: true });
   expect(coverage.ends).toContain(3202);
@@ -59,30 +48,28 @@ test('clean discovery finds a paid deposit across the old 1200-counter boundary'
 
 async function restored(page: Page) {
   return page.evaluate(async () => {
-    const { withWalletSeed } = await import('/src/lib/seed-vault.ts');
     const { getMintUrl } = await import('/src/lib/config.ts');
     const { readWalletJournal } = await import('/src/lib/payment-journal.ts');
     const sdk = performance.getEntriesByType('resource').find(e => e.name.includes('/deps/@cashu_cashu-ts.js'))!.name;
     const { CashuMint, CashuWallet } = await import(sdk);
-    return withWalletSeed('disposable regtest only', async (seed: Uint8Array) => {
-      const wallet = new CashuWallet(new CashuMint(getMintUrl()), { unit: 'sat', bip39seed: seed });
-      await wallet.loadMint();
-      const { derivation, proofs: local } = readWalletJournal();
-      const [id, next] = Object.entries<number>(derivation.next)[0]!;
-      const { proofs } = await wallet.restore(0, next, { keysetId: id });
-      const states = await wallet.checkProofsStates(proofs);
-      type Proof = { secret: string; C: string; amount: number };
-      const unspent: Proof[] = proofs.filter((_: Proof, i: number) => states[i].state === 'UNSPENT');
-      const exact = unspent.length === local.length && unspent.every(p => local.some((q: Proof) =>
-        p.secret === q.secret && p.C === q.C && p.amount === q.amount));
-      return { next, exact, signed: proofs.length, balance: unspent.reduce((sum, p) => sum + p.amount, 0) };
-    });
+    const { mnemonicToSeedSync } = await import(performance.getEntriesByType('resource').find(e => /deps\/@scure_bip39\.js/.test(e.name))!.name);
+    const seed = mnemonicToSeedSync(readWalletJournal().derivation.words);
+    const wallet = new CashuWallet(new CashuMint(getMintUrl()), { unit: 'sat', bip39seed: seed });
+    await wallet.loadMint();
+    const { derivation, proofs: local } = readWalletJournal();
+    const [id, next] = Object.entries<number>(derivation.next)[0]!;
+    const { proofs } = await wallet.restore(0, next, { keysetId: id });
+    const states = await wallet.checkProofsStates(proofs);
+    type Proof = { secret: string; C: string; amount: number };
+    const unspent: Proof[] = proofs.filter((_: Proof, i: number) => states[i].state === 'UNSPENT');
+    const exact = unspent.length === local.length && unspent.every(p => local.some((q: Proof) =>
+      p.secret === q.secret && p.C === q.C && p.amount === q.amount));
+    return { next, exact, signed: proofs.length, balance: unspent.reduce((sum, p) => sum + p.amount, 0) };
   });
 }
 
 test('deterministic issuance, interrupted preparation and Lightning change share a durable counter', async ({ viewer }) => {
   await viewer.locator('#wallet-btn').waitFor();
-  await unlock(viewer, 'create');
   await fundViewer(viewer, 1000);
   const issued = await restored(viewer);
   expect(issued).toMatchObject({ exact: true, balance: 1000 });
@@ -105,7 +92,6 @@ test('deterministic issuance, interrupted preparation and Lightning change share
   await viewer.getByRole('button', { name: 'Recover preparation' }).click();
   await expect(viewer.locator('#bar-balance')).toHaveText('999 S');
   expect(await restored(viewer)).toMatchObject({ next: reserved.next, exact: true, balance: 999 });
-  await unlock(viewer, 'resume');
   const node = ['exec', 'satstreamr-verify-lnd-customer', 'lncli', '--network=regtest'];
   const invoice = JSON.parse(await run('docker', [...node, 'addinvoice', '--amt', '100']));
   await viewer.locator('#wallet-btn').click();
@@ -136,7 +122,6 @@ test('deterministic issuance, interrupted preparation and Lightning change share
 test('the streamer can restore its net receipt from deterministic outputs', async ({ viewer, tutor }) => {
   await fundViewer(viewer, 100);
   const invite = await startStream(tutor);
-  await unlock(tutor, 'create');
   await joinStream(viewer, invite);
   await expect(tutor.locator('#sats-received')).toHaveText('1', { timeout: 20_000 });
   await viewer.getByRole('button', { name: 'Leave', exact: true }).click();
@@ -148,7 +133,7 @@ test('the streamer can restore its net receipt from deterministic outputs', asyn
 const home = 'https://consumer.localhost:5174/app';
 
 // Deposit, pay a streamer, receive as a streamer and withdraw through the real app.
-async function useWallet(wallet: Page, other: Page, password: string, balance: number) {
+async function useWallet(wallet: Page, other: Page, balance: number) {
   await fundViewer(wallet, 1000, balance);
   await wallet.evaluate(async () => {
     const url = performance.getEntriesByType('resource').find(e => e.name.includes('/lib/cashu-wallet.ts'))!.name;
@@ -164,20 +149,19 @@ async function useWallet(wallet: Page, other: Page, password: string, balance: n
   await wallet.getByRole('button', { name: '10 s', exact: true }).click();
   await wallet.getByRole('button', { name: 'Start stream and get link', exact: true }).click();
   await expect(wallet.locator('#invite-url')).toContainText('/app?join=');
-  await unlock(wallet, 'resume', password);
   await joinStream(other, (await wallet.locator('#invite-url').innerText()).trim());
   await expect(wallet.locator('#sats-received')).toHaveText('1', { timeout: 20_000 });
   await other.getByRole('button', { name: 'Leave', exact: true }).click();
   await wallet.locator('#summary-close-btn').click();
   await expect(wallet).toHaveURL(/\/app\/?$/);
   await wallet.locator('#wallet-btn').waitFor();
-  await unlock(wallet, 'resume', password);
   const invoice = JSON.parse(await run('docker', ['exec', 'satstreamr-verify-lnd-customer', 'lncli', '--network=regtest', 'addinvoice', '--amt', '100']));
   await wallet.locator('#wallet-btn').click();
   await wallet.getByRole('button', { name: 'Withdraw', exact: true }).click();
   await wallet.getByLabel('Paste a Lightning invoice').fill(invoice.payment_request);
   await wallet.locator('#withdraw-pay-btn').click();
   await expect(wallet.locator('#wd-done')).toContainText('Payment sent');
+  await wallet.locator('#wallet-close-btn').click();
   await other.goto('https://producer.localhost:5174/app');
 }
 
@@ -191,38 +175,41 @@ async function holdings(page: Page) {
   });
 }
 
-function restore(page: Page, words: string, password: string) {
-  return page.evaluate(async ({ words, password }) => {
-    const { restoreWallet } = await import('/src/lib/wallet-restore.ts');
-    try { return await restoreWallet({ words, password, mint: 'http://127.0.0.1:13338' }); }
-    catch (error) { return error instanceof Error ? error.message : 'failed'; }
-  }, { words, password });
+async function restore(page: Page, words: string) {
+  await page.getByRole('button', { name: 'Restore a wallet' }).click();
+  await page.getByLabel('12 recovery words, in order').fill(words);
+  await page.getByRole('button', { name: 'Restore wallet', exact: true }).click();
 }
 
 test('a wallet restored from words on a second device stays usable and restorable on a third', async ({ viewer, tutor, page, browser, contextOptions }) => {
   test.setTimeout(300_000);
   await viewer.locator('#wallet-btn').waitFor();
-  await unlock(viewer, 'create');
   await fundViewer(tutor, 100);
-  await useWallet(viewer, tutor, 'disposable regtest only', 0);
+  await useWallet(viewer, tutor, 0);
   const first = await holdings(viewer);
   expect(first.balance).toBeGreaterThan(880);
   expect(first.balance).toBeLessThan(896);
-  const words = await viewer.evaluate(async () => (await import('/src/lib/seed-vault.ts')).revealPhrase('disposable regtest only'));
+  const words = await recoveryWords(viewer);
   await viewer.context().close();
 
-  const password = 'second device password';
   await page.goto(home);
   await expect(page.locator('#bar-balance')).toHaveText('0 S');
   await page.route('**/v1/checkstate', route => route.abort('failed'), { times: 1 });
-  expect(await restore(page, words, password)).toContain('Discovery incomplete');
-  expect(await page.evaluate(() => localStorage.getItem('satstreamr_wallet_proofs') ?? localStorage.getItem('satstreamr_seed_preview'))).toBeNull();
-  expect(await restore(page, words, password)).toEqual({ restored: first.balance, pending: 0 });
+  await restore(page, words);
+  const dialog = page.locator('#recovery');
+  await expect(dialog.getByRole('alert')).toContainText('Nothing was changed', { timeout: 30_000 });
+  await expect(page.locator('#bar-balance')).toHaveText('0 S');
+  await page.getByLabel('Mint URL').fill('https://other.test');
+  await dialog.getByRole('button', { name: 'Restore wallet', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('does not use that mint');
+  await page.getByLabel('Mint URL').fill('http://127.0.0.1:13338');
+  await dialog.getByRole('button', { name: 'Restore wallet', exact: true }).click();
+  await expect(page.locator('#recovery-notice')).toContainText(`Wallet restored: ${first.balance} sats`, { timeout: 60_000 });
   expect((await holdings(page)).digest === first.digest).toBe(true);
   await page.reload();
   await expect(page.locator('#bar-balance')).toHaveText(`${first.balance} S`);
-  await unlock(page, 'resume', password);
-  await useWallet(page, tutor, password, first.balance);
+  await expect(page.getByRole('button', { name: 'Restore a wallet' })).toHaveCount(0);
+  await useWallet(page, tutor, first.balance);
   const second = await holdings(page);
   expect(second.balance).toBeGreaterThan(first.balance + 850);
   await page.context().close();
@@ -232,7 +219,8 @@ test('a wallet restored from words on a second device stays usable and restorabl
     const third = await context.newPage();
     await third.goto(home);
     await expect(third.locator('#bar-balance')).toHaveText('0 S');
-    expect(await restore(third, words, 'third device password')).toEqual({ restored: second.balance, pending: 0 });
+    await restore(third, words);
+    await expect(third.locator('#recovery-notice')).toContainText('Wallet restored', { timeout: 60_000 });
     expect((await holdings(third)).digest === second.digest).toBe(true);
     await third.reload();
     await expect(third.locator('#bar-balance')).toHaveText(`${second.balance.toLocaleString('en-US')} S`);
@@ -242,7 +230,6 @@ test('a wallet restored from words on a second device stays usable and restorabl
 
 test('a paid deposit that collides with used counters is issued with new ones', async ({ viewer }) => {
   await viewer.locator('#wallet-btn').waitFor();
-  await unlock(viewer, 'create');
   await fundViewer(viewer, 100);
   await viewer.evaluate(async () => {
     const { updateWallet } = await import('/src/lib/wallet-store.ts');
@@ -257,4 +244,27 @@ test('a paid deposit that collides with used counters is issued with new ones', 
   await fundViewer(viewer, 100, 100);
   expect(replies).toEqual([400, 200]);
   expect(await restored(viewer)).toMatchObject({ exact: true, balance: 200 });
+});
+
+test('a new wallet asks to save its words, hides them on close and remembers the answer', async ({ viewer }) => {
+  await viewer.setViewportSize({ width: 390, height: 844 });
+  const card = viewer.locator('#wallet-recovery');
+  await expect(card).toContainText('Write down 12 words');
+  await evidence('nut13').page(viewer, 'recovery-card-390');
+  const words = await recoveryWords(viewer);
+  await expect(viewer.locator('#recovery-words')).toHaveCount(0);
+  await viewer.reload();
+  expect(await recoveryWords(viewer) === words).toBe(true);
+  await viewer.getByRole('button', { name: 'Show recovery phrase' }).click();
+  await expect(viewer.locator('#recovery')).toContainText('http://127.0.0.1:13338');
+  await viewer.locator('#recovery-words').evaluate(list => { list.querySelectorAll('li').forEach(li => { li.textContent = 'example'; }); });
+  await evidence('nut13').page(viewer, 'recovery-words-390');
+  await viewer.getByRole('button', { name: 'I wrote them down' }).click();
+  await viewer.reload();
+  await expect(card).toContainText('can recover this wallet on another device');
+  await viewer.getByRole('button', { name: 'Restore a wallet' }).click();
+  await viewer.getByText('Advanced options').click();
+  await evidence('nut13').page(viewer, 'restore-form-390');
+  await viewer.keyboard.press('Escape');
+  await expect(viewer.locator('#recovery')).toBeHidden();
 });

@@ -16,10 +16,21 @@ interface Finding {
 type Search = { gapLimit: number } | { start: number; count: number };
 const counterLimit = 2 ** 31;
 
+// Public mints limit requests per minute, and a full search needs dozens.
+async function withinRateLimit<T>(request: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try { return await mintRequest(request()); }
+    catch (error) {
+      if (attempt === 10 || !(error instanceof Error) || !('status' in error) || error.status !== 429) throw error;
+      await new Promise(resolve => setTimeout(resolve, 10_000));
+    }
+  }
+}
+
 async function scanBatch(wallet: CashuWallet, seed: Uint8Array, keys: MintKeys, start: number, count: number) {
   const batch = OutputData.createDeterministicData(0, seed, start, keys, Array(count).fill(0));
   const requested = new Map(batch.map((output, i) => [output.blindedMessage.B_, { output, counter: start + i }]));
-  const { outputs, signatures } = await mintRequest(wallet.mint.restore({ outputs: batch.map(o => o.blindedMessage) }));
+  const { outputs, signatures } = await withinRateLimit(() => wallet.mint.restore({ outputs: batch.map(o => o.blindedMessage) }));
   if (outputs.length !== signatures.length) throw new Error();
   if (!outputs.length) return [];
   const matches = outputs.map((message, i) => {
@@ -32,7 +43,7 @@ async function scanBatch(wallet: CashuWallet, seed: Uint8Array, keys: MintKeys, 
     match.output.blindedMessage.amount = signature.amount;
     return { counter: match.counter, proof: match.output.toProof(signature, keys) };
   });
-  const states = await mintRequest(wallet.checkProofsStates(matches.map(m => m.proof)));
+  const states = await withinRateLimit(() => wallet.checkProofsStates(matches.map(m => m.proof)));
   if (states.length !== matches.length) throw new Error();
   return matches.map((match, i): Finding => {
     const state = states[i]?.state;
@@ -43,25 +54,24 @@ async function scanBatch(wallet: CashuWallet, seed: Uint8Array, keys: MintKeys, 
 
 export async function discoverProofs(words: string, search: Search = { gapLimit: 2000 }) {
   const mint = getMintUrl();
-  if (!import.meta.env.DEV || mint !== 'http://127.0.0.1:13338') throw new Error('Verification only');
   const progressive = 'gapLimit' in search;
   const start = progressive ? 0 : search.start;
   const count = progressive ? search.gapLimit : search.count;
   if (!Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(count) || count < 1
     || (!progressive && count > 1200) || start + count > counterLimit) throw new Error('Invalid discovery range');
   const phrase = words.trim().split(/\s+/).join(' ');
-  if (phrase.split(' ').length !== 12 || !validateMnemonic(phrase, wordlist)) throw new Error('Invalid recovery phrase');
+  if (phrase.split(' ').length !== 12 || !validateMnemonic(phrase, wordlist)) throw new Error('Invalid recovery phrase. Check the spelling and order of the 12 words.');
   const seed = await mnemonicToSeedWebcrypto(phrase);
   try {
     const client = new CashuMint(mint);
     const wallet = new CashuWallet(client, { unit: 'sat' });
-    const { keysets } = await mintRequest(client.getKeySets());
+    const { keysets } = await withinRateLimit(() => client.getKeySets());
     const ids = keysets.filter(k => k.unit === 'sat').map(k => k.id);
     if (!ids.length || new Set(ids).size !== ids.length || !ids.every(supportedKeyset)) throw new Error();
     const findings: Finding[] = [];
     const endExclusive: Record<string, number> = {};
     for (const id of ids) {
-      const response = await mintRequest(client.getKeys(id));
+      const response = await withinRateLimit(() => client.getKeys(id));
       const keys = response.keysets.find(k => k.id === id && k.unit === 'sat');
       if (!keys) throw new Error();
       let end = start + count;
@@ -80,6 +90,6 @@ export async function discoverProofs(words: string, search: Search = { gapLimit:
     }
     return { mint, keysets: ids, start, endExclusive, findings };
   } catch {
-    throw new Error('Discovery incomplete. Check the mint and retry.');
+    throw new Error('Search interrupted. Nothing was changed. Check your connection and try again.');
   } finally { seed.fill(0); }
 }
