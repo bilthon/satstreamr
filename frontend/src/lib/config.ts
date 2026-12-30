@@ -1,15 +1,18 @@
-/** The mint every production wallet uses. Users write it down together with their recovery phrase. */
-export const MINT_URL = 'https://mint.cubabitcoin.org';
-
-/** Earlier releases reached the same mint through this nginx proxy and saved the proxy URL in wallets. */
-export const LEGACY_MINT_URL = 'https://satstreamr.com/mint';
-
 /**
- * Production builds always return MINT_URL. Development servers use VITE_MINT_URL (the regtest
- * verification stack) or the Vite proxy at /mint, so local work never touches real funds.
+ * The Cashu mint this installation uses. The operator chooses it with VITE_MINT_URL when building,
+ * and vite.config.ts refuses to build without it. Users write it down with their recovery phrase.
+ * The development server falls back to the Vite proxy at /mint.
  */
 export function getMintUrl(): string {
-  if (!import.meta.env.DEV) return MINT_URL;
   const env = import.meta.env['VITE_MINT_URL'] as string | undefined;
-  return env || `${window.location.origin}/mint`;
+  return env ? env.trim().replace(/\/+$/, '') : `${window.location.origin}/mint`;
+}
+
+/** Before 0.5, satstreamr.com reached its mint through this proxy and saved the proxy URL in wallets. */
+const LEGACY_PROXY_URL = 'https://satstreamr.com/mint';
+const LEGACY_MINT_URL = 'https://mint.cubabitcoin.org';
+
+/** Points old records at the mint itself. Other installations are unaffected. */
+export function replaceLegacyMint(text: string): string {
+  return getMintUrl() === LEGACY_MINT_URL ? text.replaceAll(LEGACY_PROXY_URL, LEGACY_MINT_URL) : text;
 }

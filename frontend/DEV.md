@@ -26,7 +26,7 @@ the frontend pages attempt to connect.
 git clone https://github.com/bilthon/satstreamr-signaling
 cd satstreamr-signaling/signaling
 npm install
-npm run build        # compiles TypeScript → dist/
+VITE_MINT_URL=https://mint.example.com npm run build   # the mint is required
 node dist/server.js  # equivalent to: npm start
 ```
 

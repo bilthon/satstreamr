@@ -1,6 +1,6 @@
 import type { MintKeys, Proof, SerializedBlindedMessage } from '@cashu/cashu-ts';
 
-import { LEGACY_MINT_URL, MINT_URL } from './config.js';
+import { replaceLegacyMint } from './config.js';
 import { requireWalletOwner } from './wallet-ownership.js';
 
 export interface ClaimPlan {
@@ -127,7 +127,7 @@ export function readWalletJournal(): WalletJournal {
   const raw = localStorage.getItem(STORAGE_KEY);
   if (raw === null) return { version: 1, proofs: [], receipts: {}, outgoing: {} };
   let value: unknown;
-  try { value = JSON.parse(raw.replaceAll(LEGACY_MINT_URL, MINT_URL)); }
+  try { value = JSON.parse(replaceLegacyMint(raw)); }
   catch { throw new Error('Invalid wallet journal JSON. Stored funds have not been overwritten.'); }
   if (Array.isArray(value) && value.every(proof)) return { version: 1, proofs: value, receipts: {}, outgoing: {} };
   if (object(value) && Array.isArray(value.proofs) && value.proofs.every(proof)
