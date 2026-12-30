@@ -1,6 +1,6 @@
 import { getMintUrl } from '../lib/config.js';
 import { readWalletJournal } from '../lib/payment-journal.js';
-import { migrateProofs, quoteMigration, type MigrationQuote } from '../lib/wallet-migration.js';
+import { migrateProofs, quoteMigration, type MigrationQuote, type OnProgress } from '../lib/wallet-migration.js';
 import { restoreWallet, type RestoreOptions } from '../lib/wallet-restore.js';
 import { confirmWordsSaved, holdsNoFunds, recoveryWords, uncoveredProofs } from '../lib/wallet-seed.js';
 import { onBalanceChange } from '../lib/wallet-store.js';
@@ -20,8 +20,8 @@ export interface WalletRecovery {
   subscribe(listener: () => void): () => void;
   words(): string;
   confirmSaved(): void;
-  quoteMigration(): Promise<MigrationQuote>;
-  migrate(maxFee: number): Promise<{ moved: number; alreadySpent: number }>;
+  quoteMigration(onProgress: OnProgress): Promise<MigrationQuote>;
+  migrate(maxFee: number, onProgress: OnProgress): Promise<{ moved: number; alreadySpent: number }>;
   restore(options: RestoreOptions): Promise<{ restored: number; pending: number }>;
 }
 
