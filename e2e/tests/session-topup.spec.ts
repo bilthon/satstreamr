@@ -1,0 +1,37 @@
+import { test, expect } from '../support/fixtures';
+import { fundViewer, startStream, joinStream } from '../support/session';
+import { payInvoice } from '../support/stack';
+import { evidence } from '../support/evidence';
+
+test('viewer tops up in the side panel while video and interval payments continue', async ({ tutor, viewer }) => {
+  test.setTimeout(90_000);
+  await fundViewer(viewer, 1000);
+  await joinStream(viewer, await startStream(tutor));
+  const received = async () => parseInt(await tutor.locator('#sats-received').innerText(), 10);
+  const balance = async () => parseInt(await viewer.locator('#budget-display').innerText(), 10);
+  await expect.poll(received, { timeout: 20_000 }).toBeGreaterThan(0);
+  const streamId = await viewer.locator('#remote-video').evaluate((video: HTMLVideoElement) => video.srcObject instanceof MediaStream ? video.srcObject.id : null);
+  expect(streamId).not.toBeNull();
+  await viewer.locator('#session-topup-btn').click();
+  await expect(viewer.getByRole('dialog')).toHaveCount(0);
+  const panel = viewer.locator('#session-topup');
+  await panel.getByRole('button', { name: 'Get invoice', exact: true }).click();
+  await expect(panel.locator('code')).toHaveText(/^lnbcrt[0-9a-z]+$/);
+  const beforeWaiting = await received();
+  await expect.poll(received, { timeout: 20_000 }).toBeGreaterThan(beforeWaiting);
+  const before = await balance();
+  const invoice = (await panel.locator('code').innerText()).trim();
+  const payment = await payInvoice(invoice);
+  await expect(panel).toContainText('Received 120 S');
+  expect(await balance()).toBeGreaterThan(before);
+  const afterDeposit = await received();
+  await expect.poll(received, { timeout: 20_000 }).toBeGreaterThan(afterDeposit);
+  expect(await viewer.locator('#remote-video').evaluate((video: HTMLVideoElement) => video.srcObject instanceof MediaStream ? video.srcObject.id : null)).toBe(streamId);
+  await expect(viewer.locator('#video-delivery-overlay')).toBeHidden();
+  const proof = evidence('session-topup');
+  await proof.page(viewer, 'paid');
+  await proof.text('payment.txt', `bash infra/verify/pay-invoice.sh '${invoice}'\n${payment}\nViewer balance before top-up: ${before}; after preparation and another interval: ${await balance()}.\nRemote stream id remained unchanged.\n`);
+  await panel.getByRole('button', { name: 'Close top up', exact: true }).click();
+  await expect(panel).toHaveCount(0);
+  await viewer.getByRole('button', { name: 'Leave', exact: true }).click();
+});

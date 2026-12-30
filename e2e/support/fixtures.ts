@@ -5,7 +5,7 @@ export const test = base.extend<{ tutor: Page; viewer: Page }>({
     const context = await browser.newContext(contextOptions);
     try {
       const page = await context.newPage();
-      await page.goto('https://producer.localhost:5174/');
+      await page.goto('https://producer.localhost:5174/app');
       await use(page);
     } finally {
       await context.close();
@@ -15,7 +15,7 @@ export const test = base.extend<{ tutor: Page; viewer: Page }>({
     const context = await browser.newContext(contextOptions);
     try {
       const page = await context.newPage();
-      await page.goto('https://consumer.localhost:5174/');
+      await page.goto('https://consumer.localhost:5174/app');
       await use(page);
     } finally {
       await context.close();

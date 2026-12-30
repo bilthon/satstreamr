@@ -17,9 +17,9 @@ Join a stream lets a person enter a session id on the home page and reach the vi
 Preconditions:
 
 - A tutor session was created by the start-streaming journey on a signaling server this run owns.
-- The viewer is a second tab on `https://consumer.localhost:5174/`. The tutor tab stays on `https://producer.localhost:5174/`. It is not port 5173, and it is not a second browser.
+- The viewer is a second tab on `https://consumer.localhost:5174/app`. The streamer tab stays on `https://producer.localhost:5174/`. It is not port 5173, and it is not a second browser.
 
-- **Join.** Enter the tutor's session id and choose `Join`. The page is `room.html?session=<id>` and the dialog `Confirm Join` is shown. No payment has been sent yet.
+- **Join.** On `/app`, paste the streamer's session id (or invite link) into the Join field and choose `Join`. The page becomes `/app/session?session=<id>` and the dialog `Confirm Join` is shown. No payment has been sent yet.
 - **Accept.** Choose `Accept & Join`. The payment channel status leaves the idle mark only after this click.
 - **Proof.** Save the snapshot before accept to `.verify-evidence/join-stream/confirm.aria.txt` and the snapshot after accept to `.verify-evidence/join-stream/joined.aria.txt`.
 

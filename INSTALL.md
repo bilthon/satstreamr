@@ -30,20 +30,36 @@ the frontend and reverse-proxying the signaling WebSocket server.
 
 ## 1. Build the frontend
 
-Clone the repo and build the static assets. Set `VITE_MINT_URL` and
-`VITE_SIGNALING_URL` at build time so the app knows where to reach the
-mint and signaling server in production.
+Clone the repo and build the static assets. You must choose the Cashu mint:
+it holds your users' funds, so there is no default and the build stops without it.
 
 ```bash
 sudo git clone https://github.com/bilthon/satstreamr.git /opt/satstreamr
 cd /opt/satstreamr/frontend
 npm ci
 
-# Both the mint and signaling server are proxied through nginx,
-# so the defaults ({origin}/mint and wss://{host}/ws) work out
-# of the box. No VITE_ env vars needed.
-npm run build
+# Signaling is proxied through nginx at /ws, so only the mint is needed.
+VITE_MINT_URL=https://mint.example.com npm run build
 ```
+
+To avoid typing it on every update, put the variable in `frontend/.env.production.local`,
+which Git ignores.
+
+The build prints the mint and signaling URL it used. Check both. Vite also reads
+`frontend/.env`, so a development file there can end up in the build.
+
+**Choosing the URL**
+
+- Prefer the mint's own address. Users write it down with their 12 recovery words, and it
+  must keep working if your site does not.
+- Browsers call the mint directly, so it must allow cross-origin requests. Check with:
+  `curl -sI -H 'Origin: https://your-site.example' https://mint.example.com/v1/keysets | grep -i access-control-allow-origin`
+- If it does not, build with your own proxy (`https://your-site.example/mint`) and keep the
+  `/mint/` location below. Recovery then depends on your domain.
+- **Do not change the mint once users hold funds.** Sats belong to the mint that issued them.
+  Existing wallets stop working until you build with the previous mint again.
+- The mint must support NUT-07 and NUT-09 for recovery. Sat keysets with ids starting with
+  `02` are not supported yet.
 
 The built files land in `/opt/satstreamr/frontend/dist/`.
 
@@ -157,6 +173,7 @@ server {
     }
 
     # --- Cashu mint (reverse proxy) ---
+    # Needed only if VITE_MINT_URL points here, or for clients still running 0.4.x.
     # Proxies mint API calls to the remote mint so the browser treats them
     # as same-origin, avoiding CORS issues.
     location /mint/ {
@@ -185,7 +202,7 @@ To deploy a new version, pull and rebuild on the server:
 cd /opt/satstreamr/frontend
 git pull
 npm ci
-npm run build
+VITE_MINT_URL=https://mint.example.com npm run build   # the same mint as before
 # nginx serves the dist/ directory — no reload needed.
 
 # Signaling
@@ -288,21 +305,21 @@ Do not replace the existing `/ws` or `/mint/` locations. Only add the `www` serv
    - Add a Domain property for `satstreamr.com` (covers apex and `www`) or a URL-prefix property for `https://satstreamr.com/`.
    - Verify with the DNS TXT record Google shows. Add that TXT at Cloudflare.
    - Submit `https://satstreamr.com/sitemap.xml`.
-   - Inspect `https://satstreamr.com/` and `https://satstreamr.com/about.html` once the new build is live.
+   - Inspect `https://satstreamr.com/` and `https://satstreamr.com/how-it-works` once the new build is live.
 
 ## Verify
 
 1. Open `https://satstreamr.example.com` in a browser
 2. Check the browser console — the signaling WebSocket should connect to `wss://satstreamr.example.com/ws`
-3. Deposit sats via Lightning, start a session as tutor, join from another device as viewer
+3. Deposit sats via Lightning, go live as the streamer, join from another device as viewer
 4. Confirm video streams and Cashu micropayments flow correctly
 5. `curl -sI https://www.satstreamr.example.com/` returns `301` to `https://satstreamr.example.com/`
-6. `https://satstreamr.example.com/robots.txt` links to `sitemap.xml`, and that sitemap lists `/` and `/about.html`
+6. `https://satstreamr.example.com/robots.txt` links to `sitemap.xml`, and that sitemap lists `/` and `/how-it-works`
 
 ## Environment variables reference
 
 | Variable | Set at | Default | Description |
 |---|---|---|---|
-| `VITE_MINT_URL` | build time | `{origin}/mint` | Cashu mint URL (override only if not proxied through nginx) |
+| `VITE_MINT_URL` | build time | none, **required** | Cashu mint that holds users' funds. See [Build the frontend](#1-build-the-frontend) |
 | `VITE_SIGNALING_URL` | build time | `wss://{host}/ws` | Signaling WebSocket URL (override only if not proxied through nginx) |
 | `PORT` | runtime (signaling) | `8080` | Signaling server listen port |

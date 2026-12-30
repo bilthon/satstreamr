@@ -1,11 +1,12 @@
 /// <reference types="vitest" />
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv, type Connect } from 'vite'
 import { execSync } from 'child_process'
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import { fileURLToPath } from 'url'
 import basicSsl from '@vitejs/plugin-basic-ssl'
 import vue from '@vitejs/plugin-vue'
+import { requireMintUrl } from './src/build-config'
 import { buildStampLabel, injectBuildStamp, resolveBuildStamp } from './src/build-stamp'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
@@ -31,12 +32,34 @@ const buildStamp = buildStampLabel(resolveBuildStamp({
   gitHead: readGitHead(),
 }))
 
+const pageRoutes = new Set(['/app', '/app/live', '/app/session', '/how-it-works'])
+const routePages: Connect.NextHandleFunction = (req, _res, next) => {
+  const url = new URL(req.url ?? '/', 'http://localhost')
+  const path = url.pathname.replace(/\/$/, '')
+  if (pageRoutes.has(path)) req.url = `${path}/index.html${url.search}`
+  next()
+}
+
 export default defineConfig({
   define: {
     __BUILD_STAMP_LABEL__: JSON.stringify(buildStamp),
   },
   plugins: [
     vue(),
+    {
+      name: 'satstreamr-require-mint',
+      apply: 'build',
+      config(_, { mode }) {
+        const env = loadEnv(mode, __dirname, 'VITE_')
+        console.log(`[satstreamr] mint: ${requireMintUrl(env.VITE_MINT_URL)}`)
+        console.log(`[satstreamr] signaling: ${env.VITE_SIGNALING_URL || '/ws on the same host'}`)
+      },
+    },
+    {
+      name: 'satstreamr-page-routes',
+      configureServer(server) { server.middlewares.use(routePages) },
+      configurePreviewServer(server) { server.middlewares.use(routePages) },
+    },
     basicSsl(sslCertDir ? {
       domains: ['producer.localhost', 'consumer.localhost'],
       certDir: sslCertDir,
@@ -69,8 +92,14 @@ export default defineConfig({
     rollupOptions: {
       input: {
         index: resolve(__dirname, 'index.html'),
+        app: resolve(__dirname, 'app/index.html'),
+        appLive: resolve(__dirname, 'app/live/index.html'),
+        appSession: resolve(__dirname, 'app/session/index.html'),
+        howItWorks: resolve(__dirname, 'how-it-works/index.html'),
         room: resolve(__dirname, 'room.html'),
         about: resolve(__dirname, 'about.html'),
+        tutor: resolve(__dirname, 'tutor.html'),
+        viewer: resolve(__dirname, 'viewer.html'),
       },
     }
   },

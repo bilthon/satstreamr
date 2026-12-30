@@ -1,4 +1,4 @@
-import { computed, nextTick, onMounted, onUnmounted, reactive, useTemplateRef } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, useTemplateRef, watch } from 'vue';
 import type { SignalingClient } from '../signaling-client.js';
 import type { PeerConnection } from '../lib/peer-connection.js';
 import type { DataChannel } from '../lib/data-channel.js';
@@ -6,11 +6,17 @@ import type { ReceiptCallbacks, SessionReceiver, SessionSender, SessionWallet } 
 import type { SessionUI } from '../lib/session-ui.js';
 import { appendSessionRecord } from '../lib/session-history.js';
 import { clearSession } from '../lib/session-storage.js';
+import type { HomeWallet } from '../payments/home-wallet.js';
+import type { VideoDeliveryState } from '../lib/video-delivery.js';
+import type { ConnectionState } from '../lib/connection-recovery.js';
+import type { CapturedMedia } from '../lib/media-capture.js';
 import { useTutor } from './use-tutor.js';
 import { useViewer } from './use-viewer.js';
 
 /** Composition-root dependencies: no SDK objects or bearer proofs enter view state. */
 export interface RoomServices {
+  deposit: HomeWallet['deposit'];
+  takeInitialMedia?(): CapturedMedia | undefined;
   createClient(): SignalingClient;
   createPeer(): PeerConnection;
   createChannel(channel: RTCDataChannel): DataChannel;
@@ -23,6 +29,10 @@ export interface RoomServices {
   navigate(url: string): void;
 }
 
+type MintRecovery = { kind: 'idle' } | { kind: 'grace'; remaining: number } | { kind: 'paused' };
+
+type MediaRecovery = { kind: 'idle' | 'required' | 'requesting' } | { kind: 'failed'; message: string };
+
 function createState(search: string) {
   const params = new URLSearchParams(search);
   return reactive({
@@ -31,7 +41,10 @@ function createState(search: string) {
     status: 'connecting...',
     error: '',
     dcStatus: '—',
-    reconnecting: false,
+    connection: ref<ConnectionState>({ kind: 'connected' }),
+    mediaSource: 'camera' as 'camera' | 'screen',
+    mediaRecovery: ref<MediaRecovery>({ kind: 'idle' }),
+    videoDelivery: ref<VideoDeliveryState>('waiting'),
     sessionDisplay: params.has('session') ? `Session: ${params.get('session')}` : '',
     rateVisible: !params.has('session'),
     rateSats: '2',
@@ -58,8 +71,10 @@ function createState(search: string) {
     freeRemaining: 0,
     exitVisible: false,
     paused: false,
+    mintRecovery: ref<MintRecovery>({ kind: 'idle' }),
     lowFunds: 'normal' as 'normal' | 'warning' | 'countdown',
     countdown: null as number | null,
+    fundingRemaining: null as number | null,
     goLive: false,
     goLiveDigit: null as number | null,
     goLiveLabel: false,
@@ -96,6 +111,8 @@ function createState(search: string) {
 }
 
 export interface RoomActions {
+  topUp: HomeWallet['deposit'];
+  resumeMedia(): void;
   start(): void;
   leave(): void;
   acceptJoin(): void;
@@ -120,6 +137,7 @@ export interface RoomContext {
   showStats(initialBudget?: number): void;
   showFreePreview(endsAt: number, totalSecs: number): void;
   showSummary(sats: number, chunks: number): void;
+  setMintDeadline(deadline: number | null, onExpired?: () => void): void;
   getRate(): { rateSatsPerInterval: number; intervalSeconds: number; freeSeconds: number };
 }
 
@@ -132,11 +150,15 @@ export function useRoom(services: RoomServices, search: string) {
   const localVideo = useTemplateRef<HTMLVideoElement>('localVideo');
   const remoteVideo = useTemplateRef<HTMLVideoElement>('remoteVideo');
   const joinAccept = useTemplateRef<HTMLButtonElement>('joinAccept');
+  const retryButton = useTemplateRef<HTMLButtonElement>('retryConnectionButton');
+  const leaveFailedButton = useTemplateRef<HTMLButtonElement>('leaveFailedConnectionButton');
   let alive = true;
   let sessionStart: number | null = null;
   const cleanups: (() => void)[] = [];
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let previewTimer: ReturnType<typeof setInterval> | undefined;
+  let mintTimer: ReturnType<typeof setTimeout> | undefined;
+  cleanups.push(() => clearTimeout(mintTimer));
   let actions: RoomActions | undefined;
 
   const ui: SessionUI = {
@@ -149,12 +171,6 @@ export function useRoom(services: RoomServices, search: string) {
     },
     setDcStatus(text) {
       if (alive) state.dcStatus = text;
-    },
-    showReconnectOverlay() {
-      if (alive) state.reconnecting = true;
-    },
-    hideReconnectOverlay() {
-      if (alive) state.reconnecting = false;
     },
   };
 
@@ -203,8 +219,21 @@ export function useRoom(services: RoomServices, search: string) {
       tick();
       previewTimer = setInterval(tick, 1000);
     },
+    setMintDeadline(deadline, onExpired) {
+      clearTimeout(mintTimer);
+      if (deadline === null) { state.mintRecovery = { kind: 'idle' }; return; }
+      const tick = (): void => {
+        if (!alive || state.summaryVisible) return;
+        const remaining = Math.max(0, deadline - Date.now());
+        state.mintRecovery = remaining > 0 ? { kind: 'grace', remaining: Math.ceil(remaining / 1000) } : { kind: 'paused' };
+        if (remaining === 0) onExpired?.();
+        else mintTimer = setTimeout(tick, Math.min(1000, remaining));
+      };
+      tick();
+    },
     showSummary(sats, chunks) {
       if (!alive || state.summaryVisible) return;
+      context.setMintDeadline(null);
       const elapsed = context.elapsedSeconds();
       // Exactly one history record per summary, with the existing key/schema.
       if (state.sessionId !== null) {
@@ -261,9 +290,19 @@ export function useRoom(services: RoomServices, search: string) {
     }
   }
 
+  watch(() => state.connection.kind, async kind => {
+    if (kind !== 'failed') return;
+    state.exitVisible = false;
+    state.rateVisible = false;
+    await nextTick();
+    if (alive && state.connection.kind === 'failed') {
+      (state.connection.retryable ? retryButton.value : leaveFailedButton.value)?.focus();
+    }
+  });
+
   function closeSummary(): void {
     clearSession();
-    services.navigate('/');
+    services.navigate('/app');
   }
 
   onMounted(() => {
@@ -287,6 +326,17 @@ export function useRoom(services: RoomServices, search: string) {
     joinPerMinute,
     copyInvite,
     closeSummary,
+    retryConnection() {
+      if (state.connection.kind !== 'failed' || !state.connection.retryable) return;
+      services.navigate(state.role === 'tutor' ? '/app/session' : `/app/session?session=${encodeURIComponent(state.sessionId ?? '')}`);
+    },
+    leaveFailedConnection() {
+      if (state.connection.kind !== 'failed') return;
+      clearSession();
+      services.navigate('/app');
+    },
+    topUp: (...args: Parameters<HomeWallet['deposit']>) => actions?.topUp(...args) ?? Promise.resolve('cancelled' as const),
+    resumeMedia: () => actions?.resumeMedia(),
     start: () => actions?.start(),
     leave: () => actions?.leave(),
     acceptJoin: () => actions?.acceptJoin(),

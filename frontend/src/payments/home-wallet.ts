@@ -1,6 +1,9 @@
 /** Home's application interface. Cashu details are display data, never bearer proofs. */
 export interface HomeWalletSnapshot {
   balance: number;
+  reservedPreparationSats?: number;
+  pendingWithdrawal?: { amount: number; reserved: number };
+  pendingDeposits?: { count: number; amount: number };
   cashu: {
     denominations: { amount: number; count: number; subtotal: number }[];
     proofCount: number;
@@ -17,10 +20,25 @@ export interface WithdrawalEstimate {
 export interface WalletStatus {
   message: string;
   variant: 'info' | 'success' | 'error' | 'warning';
+  /** The same invoice cannot succeed until the balance grows. Other failures may be retried. */
+  balanceTooLow?: true;
+}
+
+export interface StreamPayment {
+  session: string;
+  chunkId: number;
+  direction: 'Incoming' | 'Outgoing';
+  amount: number | null;
+  status: 'pending' | 'unspent' | 'spent' | 'unresolved' | 'credited' | 'otherMint';
 }
 
 export interface HomeWallet {
+  listStreamPayments(): StreamPayment[];
+  checkStreamPayments(): Promise<StreamPayment[]>;
   snapshot(): HomeWalletSnapshot;
+  recoverPreparation(): Promise<void>;
+  recoverDeposits(): Promise<void>;
+  recoverWithdrawal(): Promise<{ paid: boolean; changeSats: number }>;
   subscribe(listener: (snapshot: HomeWalletSnapshot) => void): () => void;
   estimateWithdrawal(): Promise<WithdrawalEstimate>;
   /** Abort suppresses invoice display, not wallet completion after quote submission.

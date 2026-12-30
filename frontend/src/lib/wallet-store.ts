@@ -7,20 +7,21 @@
  * wallet balance survives tab close and browser restarts.
  *
  * Key: satstreamr_wallet_proofs
- * Value: JSON-serialised Proof[]
+ * Value: versioned wallet journal. Legacy Proof[] values migrate on first write.
  *
  * Prepared payments live in satstreamr_wallet_chunks as groups of secrets.
  * The proofs themselves stay in the proof list, so the balance includes them
  * until a payment takes the group.
  */
 
+import { requireWalletOwner } from './wallet-ownership.js';
 import type { Proof } from '@cashu/cashu-ts';
+import { readWalletJournal, writeWalletJournal, type WalletJournal } from './payment-journal.js';
 
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
 
-const STORAGE_KEY = 'satstreamr_wallet_proofs';
 const CHUNK_KEY = 'satstreamr_wallet_chunks';
 
 type ChunkPlan = { amount: number; groups: string[][] };
@@ -34,7 +35,8 @@ const balanceListeners: Set<(balance: number) => void> = new Set();
 function notifyListeners(): void {
   const balance = getBalance();
   for (const cb of balanceListeners) {
-    cb(balance);
+    try { cb(balance); }
+    catch { console.error('[wallet] balance observer failed after committed wallet update'); }
   }
 }
 
@@ -44,19 +46,20 @@ function notifyListeners(): void {
 
 /** Reads all stored proofs from localStorage. */
 export function getProofs(): Proof[] {
-  const raw = localStorage.getItem(STORAGE_KEY);
-  if (raw === null) return [];
-  try {
-    return JSON.parse(raw) as Proof[];
-  } catch {
-    return [];
-  }
+  return readWalletJournal().proofs;
 }
 
 /** Replaces the stored proofs with the provided array. */
 export function setProofs(proofs: Proof[]): void {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(proofs));
+  updateWallet(journal => { journal.proofs = proofs; });
+}
+
+export function updateWallet<T>(change: (journal: WalletJournal) => T): T {
+  const journal = readWalletJournal();
+  const result = change(journal);
+  writeWalletJournal(journal);
   notifyListeners();
+  return result;
 }
 
 /** Appends the provided proofs to the existing stored proofs. */
@@ -66,15 +69,14 @@ export function addProofs(proofs: Proof[]): void {
 }
 
 /**
- * Selects and removes proofs totaling >= the requested amount.
+ * Selects proofs totaling >= the requested amount.
  *
  * Strategy: sort proofs ascending by amount and greedily select until the
- * running sum meets or exceeds `amount`. Returns the selected proofs and
- * removes them from the store.
+ * running sum meets or exceeds `amount`. Does not mutate the store.
  *
  * Throws if the wallet does not hold enough proofs to cover `amount`.
  */
-export function spendProofs(amount: number): Proof[] {
+export function selectProofs(amount: number): Proof[] {
   const all = getProofs();
 
   // Sort ascending so we use smaller denominations first.
@@ -95,7 +97,12 @@ export function spendProofs(amount: number): Proof[] {
     );
   }
 
-  // Remove selected proofs from the store.
+  return selected;
+}
+
+export function spendProofs(amount: number): Proof[] {
+  const selected = selectProofs(amount);
+  const all = getProofs();
   const selectedSecrets = new Set(selected.map((p) => p.secret));
   const remaining = all.filter((p) => !selectedSecrets.has(p.secret));
   setProofs(remaining);
@@ -146,6 +153,7 @@ export function getChunkPlan(): { amount: number; groups: Proof[][] } {
 
 /** Remembers which proofs form each prepared payment. Does not move proofs. */
 export function setChunkPlan(amount: number, groups: Proof[][]): void {
+  requireWalletOwner();
   if (groups.length === 0) {
     localStorage.removeItem(CHUNK_KEY);
     return;
@@ -155,10 +163,6 @@ export function setChunkPlan(amount: number, groups: Proof[][]): void {
     groups: groups.map((group) => group.map((proof) => proof.secret)),
   };
   localStorage.setItem(CHUNK_KEY, JSON.stringify(plan));
-}
-
-export function clearChunkPlan(): void {
-  localStorage.removeItem(CHUNK_KEY);
 }
 
 /** Removes one prepared group for `amount` and returns its proofs. */

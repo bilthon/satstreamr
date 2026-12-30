@@ -6,8 +6,6 @@
  * Wraps @cashu/cashu-ts to provide the Cashu operations needed by the
  * payment flow:
  *   - preSplitProofs  — NUT-03 swap that pre-splits proofs into exact-denomination chunks
- *   - claimProofs     — NUT-03 plain swap to claim received proofs (tutor side)
- *   - checkTokenState — NUT-07 proof state query
  *
  * The mint URL is resolved via getMintUrl() from lib/config.ts: it prefers
  * VITE_MINT_URL when set, otherwise uses the Vite proxy path /mint so the
@@ -20,8 +18,15 @@
 
 import { CashuMint, CashuWallet } from '@cashu/cashu-ts';
 import type { Proof, MintKeys } from '../types/cashu.js';
+import { InsufficientFundsError } from '../payments/ports.js';
 import { getMintUrl } from './config.js';
-import { addProofs, clearChunkPlan, getChunkPlan, getProofs, removeProofs, setChunkPlan } from './wallet-store.js';
+import { getChunkPlan, getProofs, setChunkPlan } from './wallet-store.js';
+import { readWalletJournal, type WithdrawalQuote } from './payment-journal.js';
+import { reservePreparation, settlePreparation } from './wallet-preparation.js';
+import { requireWalletOwner } from './wallet-ownership.js';
+import { mintRequest } from './mint-outputs.js';
+
+export const WITHDRAWAL_PENDING = 'Withdrawal pending. Do not pay again. Check the withdrawal in the app.';
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -64,14 +69,14 @@ export async function buildWallet(): Promise<{
 // ---------------------------------------------------------------------------
 
 /** Nutshell rejects swap arrays longer than 1000. Stay under that for inputs and outputs. */
-const SWAP_PROOF_LIMIT = 900;
+export const SWAP_PROOF_LIMIT = 900;
 
-function proofSum(proofs: Proof[]): number {
+export function proofSum(proofs: Proof[]): number {
   return proofs.reduce((sum, proof) => sum + proof.amount, 0);
 }
 
 /** Largest-first split into amounts the active keyset can sign. */
-function decomposeAmount(amount: number, denominations: number[]): number[] {
+export function decomposeAmount(amount: number, denominations: number[]): number[] {
   const denoms = [...denominations].filter((denom) => denom > 0).sort((a, b) => b - a);
   const parts: number[] = [];
   let rest = amount;
@@ -87,44 +92,41 @@ function decomposeAmount(amount: number, denominations: number[]): number[] {
   return parts;
 }
 
-/**
- * Walks `send` in order. A full slice that sums to the rate is one payment.
- * A short tail is change, not a failed payment.
- */
-function sliceGroups(send: Proof[], parts: number[], chunkSats: number): { ready: Proof[][]; change: Proof[] } {
-  const ready: Proof[][] = [];
-  const change: Proof[] = [];
-  for (let index = 0; index < send.length; index += parts.length) {
-    const slice = send.slice(index, index + parts.length);
-    if (slice.length < parts.length) {
-      change.push(...slice);
-      break;
-    }
-    const total = proofSum(slice);
-    if (total !== chunkSats) {
-      throw new Error(`Payment group summed to ${total} sats, expected ${chunkSats}`);
-    }
-    ready.push(slice);
-  }
-  return { ready, change };
+export async function recoverPreparation(): Promise<void> {
+  const pending = readWalletJournal().preparation;
+  if (!pending) return;
+  const { wallet } = await mintRequest(buildWallet());
+  await settlePreparation(wallet, pending, true);
+}
+
+interface PreparationBatch {
+  inputs: Proof[];
+  chunks: number;
+  fee: number;
 }
 
 function pickBatch(
   loose: Proof[],
   chunkSats: number,
   maxChunks: number,
+  remaining: number,
   feeOf: (proofs: Proof[]) => number,
-): { inputs: Proof[]; chunks: number } | null {
+): PreparationBatch | null {
   const sorted = [...loose].sort((a, b) => b.amount - a.amount).slice(0, SWAP_PROOF_LIMIT);
   const inputs: Proof[] = [];
-  let best: { inputs: Proof[]; chunks: number } | null = null;
+  let best: PreparationBatch | null = null;
+  let total = 0;
   for (const proof of sorted) {
     inputs.push(proof);
-    const chunks = Math.min(maxChunks, Math.floor((proofSum(inputs) - feeOf(inputs)) / chunkSats));
-    if (chunks < 1) continue;
-    if (best !== null && chunks <= best.chunks) break;
-    best = { inputs: [...inputs], chunks };
-    if (chunks >= maxChunks) break;
+    total += proof.amount;
+    const fee = feeOf(inputs);
+    const limit = Math.min(maxChunks, Math.floor((remaining - fee) / chunkSats));
+    // Adding inputs cannot lower the fee or raise this budget ceiling.
+    if (limit <= (best?.chunks ?? 0)) break;
+    const chunks = Math.min(limit, Math.floor((total - fee) / chunkSats));
+    if (chunks <= (best?.chunks ?? 0)) continue;
+    best = { inputs: [...inputs], chunks, fee };
+    if (chunks === limit) break;
   }
   return best;
 }
@@ -137,30 +139,28 @@ function pickBatch(
  * and stay loose in the wallet. A later tick sends one whole group.
  *
  * @param chunkSats    The amount each payment must sum to.
- * @param totalBudget  The wallet balance available for the session.
+ * @param totalBudget  Cap on ready groups plus new swap fees. Defaults to the balance after recovery.
  * @returns The number of payments ready.
  */
 export async function preSplitProofs(
   chunkSats: number,
-  totalBudget: number
+  totalBudget?: number
 ): Promise<number> {
-  const { wallet, mintKeys } = await buildWallet();
-  const available = getProofs();
-  const stored = getChunkPlan();
-  let groups = stored.amount === chunkSats ? stored.groups : [];
-  if (stored.groups.length > 0 && stored.amount !== chunkSats) clearChunkPlan();
-
-  // Fee was already paid for proofs sitting in a group. Only an empty plan
-  // has to clear the fee before the first swap.
-  if (groups.length === 0) {
-    const probeFee = wallet.getFeesForProofs(available);
-    if (totalBudget - probeFee < chunkSats) {
-      throw new Error(
-        `Insufficient balance after fees: ${totalBudget} sats available, ` +
-        `${probeFee} sat fee, need at least ${chunkSats} sats`
-      );
-    }
+  if (!Number.isSafeInteger(chunkSats) || chunkSats <= 0 ||
+    (totalBudget !== undefined && (!Number.isSafeInteger(totalBudget) || totalBudget < 0))) {
+    throw new Error('Invalid preparation amount or budget');
   }
+  await recoverPreparation();
+  const { wallet, mintKeys } = await mintRequest(buildWallet());
+  const available = getProofs();
+  const balance = proofSum(available);
+  const budget = totalBudget === undefined ? balance : Math.min(totalBudget, balance);
+  const capacity = Math.floor(budget / chunkSats);
+  const stored = getChunkPlan();
+  let groups = stored.amount === chunkSats ? stored.groups.slice(0, capacity) : [];
+  if (stored.groups.length !== groups.length) setChunkPlan(chunkSats, groups);
+  if (!capacity) throw new InsufficientFundsError(`Insufficient balance: ${budget} sats available, need at least ${chunkSats} sats`);
+  if (groups.length === capacity) return groups.length;
 
   const denominations = Object.keys(mintKeys.keys).map(Number);
   const parts = decomposeAmount(chunkSats, denominations);
@@ -173,7 +173,7 @@ export async function preSplitProofs(
     const ready: Proof[][] = [];
     const rest: Proof[] = [];
     for (const proof of loose) {
-      if (proof.amount === chunkSats) ready.push([proof]);
+      if (proof.amount === chunkSats && groups.length + ready.length < capacity) ready.push([proof]);
       else rest.push(proof);
     }
     if (ready.length > 0) {
@@ -184,83 +184,28 @@ export async function preSplitProofs(
   }
 
   const maxChunks = Math.max(1, Math.floor(SWAP_PROOF_LIMIT / parts.length));
-  while (loose.length > 0) {
-    const batch = pickBatch(loose, chunkSats, maxChunks, (proofs) => wallet.getFeesForProofs(proofs));
+  let remaining = budget - groups.length * chunkSats;
+  while (remaining >= chunkSats && loose.length > 0) {
+    const batch = pickBatch(loose, chunkSats, maxChunks, remaining, proofs => wallet.getFeesForProofs(proofs));
     if (batch === null) break;
 
     const spent = new Set(batch.inputs.map((proof) => proof.secret));
     loose = loose.filter((proof) => !spent.has(proof.secret));
-    const inputs = removeProofs(batch.inputs.map((proof) => proof.secret));
     const sendAmounts = Array.from({ length: batch.chunks }, () => parts).flat();
-
-    let result: { send: Proof[]; keep: Proof[] };
-    try {
-      result = await wallet.swap(batch.chunks * chunkSats, inputs, {
-        outputAmounts: { sendAmounts },
-      });
-    } catch (err) {
-      addProofs(inputs);
-      throw err;
-    }
-
-    let ready: Proof[][];
-    let change: Proof[];
-    try {
-      ({ ready, change } = sliceGroups(result.send, parts, chunkSats));
-    } catch (err) {
-      addProofs([...result.send, ...result.keep]);
-      throw err;
-    }
-
-    const kept = [...change, ...result.keep];
-    if (ready.length > 0) addProofs(ready.flat());
-    if (kept.length > 0) addProofs(kept);
-    groups = [...groups, ...ready];
-    setChunkPlan(chunkSats, groups);
+    const cost = batch.chunks * chunkSats + batch.fee;
+    const change = proofSum(batch.inputs) - cost;
+    const amounts = [...sendAmounts, ...decomposeAmount(change, denominations)];
+    const pending = reservePreparation(batch.inputs, amounts, mintKeys, chunkSats, parts.length, batch.chunks);
+    const kept = await settlePreparation(wallet, pending, false);
+    remaining -= cost;
+    groups = getChunkPlan().groups;
     loose = [...loose, ...kept];
-    if (ready.length === 0) break;
   }
 
   if (groups.length === 0) {
-    const fee = wallet.getFeesForProofs(getProofs());
-    throw new Error(
-      `Insufficient balance after fees: ${totalBudget} sats available, ` +
-      `${fee} sat fee, need at least ${chunkSats} sats`
-    );
+    throw new InsufficientFundsError(`Insufficient balance after fees: ${budget} sats available, need at least ${chunkSats} sats plus fees`);
   }
   return groups.length;
-}
-
-/**
- * Claims plain unlocked Cashu proofs by performing a NUT-03 swap.
- *
- * No private key or P2PK signature required — the proofs are plain unlocked
- * tokens. The tutor calls this to convert received proofs into fresh ones.
- * The swap fee is borne by the tutor (deducted from `receiveAmount`).
- *
- * @param proofs  Plain unlocked proofs received from the viewer.
- * @returns `{ success: true, newProofs }` on successful claim.
- */
-export async function claimProofs(
-  proofs: Proof[]
-): Promise<{ success: boolean; newProofs: Proof[] }> {
-  const { wallet } = await buildWallet();
-
-  const totalAmount = proofs.reduce((s, p) => s + p.amount, 0);
-  const fee = wallet.getFeesForProofs(proofs);
-  const receiveAmount = totalAmount - fee;
-
-  if (receiveAmount <= 0) {
-    throw new Error(
-      `Proof total (${totalAmount}) cannot cover swap fee (${fee})`
-    );
-  }
-
-  // Plain swap — no privkey, no P2PK.
-  const swapResult = await wallet.swap(receiveAmount, proofs);
-
-  const newProofs = [...swapResult.keep, ...swapResult.send];
-  return { success: true, newProofs };
 }
 
 // ---------------------------------------------------------------------------
@@ -270,52 +215,31 @@ export async function claimProofs(
 /**
  * Fetches a melt quote from the mint for a BOLT11 invoice.
  *
- * Uses the cashu-ts wallet.createMeltQuote() which returns a full
- * MeltQuoteResponse needed by meltTokens().
- *
  * @param invoice  BOLT11 Lightning invoice string.
  * @returns Quote object containing `quote` ID, `amount`, and `fee_reserve`.
  */
 export async function getMeltQuote(
   invoice: string,
   proofs?: Proof[]
-): Promise<{ quote: string; amount: number; fee_reserve: number; inputFee: number }> {
-  const { wallet } = await buildWallet();
-  const meltQuote = await wallet.createMeltQuote(invoice);
+): Promise<WithdrawalQuote> {
+  if (readWalletJournal().withdrawal) throw new Error(WITHDRAWAL_PENDING);
+  const mint = getMintUrl();
+  const { wallet } = await mintRequest(buildWallet());
+  requireWalletOwner();
+  const meltQuote = await mintRequest(wallet.createMeltQuote(invoice));
+  if (!meltQuote.quote || meltQuote.state !== 'UNPAID' || meltQuote.unit !== 'sat' || meltQuote.request !== invoice
+    || !Number.isSafeInteger(meltQuote.amount) || meltQuote.amount <= 0
+    || !Number.isSafeInteger(meltQuote.fee_reserve) || meltQuote.fee_reserve < 0
+    || !Number.isSafeInteger(meltQuote.expiry) || meltQuote.expiry < 0) throw new Error('Invalid withdrawal quote');
   const feeProofs = proofs ?? getProofs();
   const inputFee = wallet.getFeesForProofs(feeProofs);
   return {
+    mint, expiry: meltQuote.expiry,
     quote: meltQuote.quote,
     amount: meltQuote.amount,
     fee_reserve: meltQuote.fee_reserve,
     inputFee,
   };
-}
-
-/**
- * Melts Cashu proofs to pay a BOLT11 Lightning invoice (NUT-05).
- *
- * Uses wallet.meltProofs() which sends NUT-08 blank outputs so the mint
- * can return change for any unused fee reserve.
- *
- * @param invoice   BOLT11 invoice to pay (used to re-create the melt quote).
- * @param _quoteId  Unused — kept for API compatibility. The quote is re-fetched.
- * @param proofs    Proofs to use as inputs for the payment.
- * @returns `{ paid, payment_preimage, change }` on success.
- */
-export async function meltTokens(
-  invoice: string,
-  _quoteId: string,
-  proofs: Proof[]
-): Promise<{ paid: boolean; payment_preimage: string | null; change: Proof[] }> {
-  const { wallet } = await buildWallet();
-  const meltQuote = await wallet.createMeltQuote(invoice);
-  const result = await wallet.meltProofs(meltQuote, proofs);
-
-  const paid = result.quote.state === 'PAID';
-  const preimage = (result.quote as Record<string, unknown>)['payment_preimage'] as string | null ?? null;
-
-  return { paid, payment_preimage: preimage, change: result.change };
 }
 
 // ---------------------------------------------------------------------------
@@ -343,38 +267,4 @@ export async function estimateMaxWithdrawable(): Promise<{
   const proofs = getProofs();
   const balance = proofs.reduce((s, p) => s + p.amount, 0);
   return meltSpendLimit(balance, wallet.getFeesForProofs(proofs));
-}
-
-/**
- * Checks the spend state of a set of Cashu proofs (NUT-07).
- *
- * All proofs in a single payment chunk share the same state (they were minted
- * together and are redeemed together), so this returns the state of the first
- * proof as a convenience.
- *
- * @param proofs  The proofs to check.
- * @returns `"unspent"`, `"spent"`, or `"pending"`.
- */
-export async function checkTokenState(
-  proofs: Proof[]
-): Promise<'unspent' | 'spent' | 'pending'> {
-  const { wallet } = await buildWallet();
-  const states = await wallet.checkProofsStates(proofs);
-
-  if (states.length === 0) {
-    throw new Error('checkProofsStates returned an empty response');
-  }
-
-  const firstState = states[0]!.state;
-
-  switch (firstState) {
-    case 'UNSPENT':
-      return 'unspent';
-    case 'SPENT':
-      return 'spent';
-    case 'PENDING':
-      return 'pending';
-    default:
-      throw new Error(`Unknown proof state: ${String(firstState)}`);
-  }
 }

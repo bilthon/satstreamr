@@ -29,8 +29,13 @@ cancel already-submitted wallet preparation, receipt credit or cash-out. As befo
 room funding is tutor cash-out; deposits remain on home. Existing session cash-out
 accounting and protocol limitations are unchanged.
 
-`about.html` remains static. Home CSS stays global in `index.html`; room CSS stays
-in `session.css`. Neither page adds a layout wrapper or client-side router.
+The landing page is `/`, the wallet/home app is `/app`, the streamer setup is
+`/app/live`, the session page is `/app/session`, and the technical page is
+`/how-it-works`. The old entry points (`room.html`, `about.html`, `tutor.html`,
+`viewer.html`) redirect to the new routes, preserving the query string. Shared
+component and room styles live in `frontend/src/styles/components.css`.
+No page adds a client-side router. See [redesign status](docs/ui-redesign-status.md)
+for the verified flows and remaining work.
 
 Closing/resetting the deposit view cleans UI timers and suppresses late display
 updates. Wallet polling continues until paid/expiry, minting and crediting paid
@@ -51,7 +56,7 @@ runs `vue-tsc --noEmit && vite build`, including SFC type checking.
               │                                              │
    ┌──────────▼──────────┐    WebRTC (video +     ┌─────────▼───────────┐
    │  Browser (Tutor)    │◄──── data channel) ───►│  Browser (Viewer)   │
-   │  :5173/room.html    │                         │  :5173/room.html    │
+   │  :5173/app/session  │                         │  :5173/app/session  │
    └─────────────────────┘                         └─────────────────────┘
               ▲                                              │
               │  Cashu tokens over WebRTC data channel       │
@@ -192,10 +197,10 @@ npm run dev
 
 Open the app at [https://localhost:5173/](https://localhost:5173/) (Vite uses a local self-signed certificate). From the home page:
 
-- Click **Start streaming** to become a tutor — you'll land on `/room.html` and can create a session
-- Click **Join a stream** (or paste a session ID/invite URL) to become a viewer
+- Click **Start streaming** to become a streamer — you'll land on `/app/live`, set your rate, and the session is created on `/app/session`
+- Click **Join a stream** (or paste a session ID/invite URL) to become a viewer — you'll confirm the terms and land on `/app/session?session=…`
 
-Both roles are served by the same `/room.html` — the presence of a `?session=…` query param determines the role.
+Both roles are served by the same `/app/session` — the presence of a `?session=…` query param determines the role.
 
 ---
 
@@ -217,12 +222,12 @@ Both roles are served by the same `/room.html` — the presence of a `?session=�
 
 ### `frontend/.env`
 
-All variables are optional. If unset, the frontend uses Vite's dev proxy to reach the mint and signaling server on the same origin.
+The development server needs none of these. If unset, it uses Vite's dev proxy to reach the mint and signaling server on the same origin. Production builds require `VITE_MINT_URL`.
 
 | Variable | Required | Description | Example |
 |---|---|---|---|
 | `VITE_SIGNALING_URL` | No | Override the signaling WebSocket URL | `wss://stream.example.com/ws` |
-| `VITE_MINT_URL` | No | Override the Cashu mint URL | `https://mint.example.com` |
+| `VITE_MINT_URL` | **To build** | The Cashu mint that holds your users' funds. Builds fail without it. The development server uses the `/mint` proxy if unset | `https://mint.example.com` |
 | `VITE_LND_CUSTOMER_MACAROON_HEX` | No (test-only) | Hex-encoded admin macaroon for `lnd_customer`, used by integration tests | `0201...` |
 
 ---
@@ -255,10 +260,10 @@ Uses Vitest with jsdom. Covers the Vue home and room apps and their composables 
 To manually smoke-test an end-to-end session:
 
 **Gate 1 — Wallet round-trip**
-On the home page, click **Deposit**, generate an invoice for a few hundred sats, and pay it from a Lightning wallet (in regtest, use `lnd_customer`). The balance should update with no errors. Then click **Withdraw** and pay a fresh invoice back out — balance returns to zero minus fees.
+On `/app`, open **Wallet**, click **Deposit**, generate an invoice for a few hundred sats, and pay it from a Lightning wallet (in regtest, use `lnd_customer`). The balance should update with no errors. Then click **Withdraw** and pay a fresh invoice back out — balance returns to zero minus fees.
 
 **Gate 2 — WebRTC peer connection**
-Start all services. Open `/room.html` in one tab (tutor) and paste the session ID/invite URL into a second tab (viewer). The viewer tab should show "Connected" and display the tutor's video stream. Check the browser console for `iceConnectionState: "connected"`.
+Start all services. Use separate browser profiles or devices for the two wallets. [Only one tab per wallet can make payments or start a session](docs/payment-recovery.md#multiple-tabs). Go live from `/app` as the streamer and paste the session ID/invite URL into the Join field in the viewer profile. The viewer tab should show "Connected" and display the streamer's video stream. Check the browser console for `iceConnectionState: "connected"`.
 
 **Gate 3 — Cashu token over data channel**
 With a live Gate 2 session, watch the browser console. Within ~10 seconds the viewer should log "token sent" and the tutor should log "token claimed". Balances in both wallets update accordingly.
@@ -274,8 +279,11 @@ Keep the Gate 3 session running for at least 60 seconds without closing either t
 satstreamr/                      # This repository
   frontend/                      # Vite + TypeScript browser app
     src/                         #   Source modules (wallet, datachannel, signaling)
-    index.html                   #   Home page (wallet, deposit/withdraw, session entry)
-    room.html                    #   Unified tutor/viewer page (role determined by ?session=)
+    index.html                   #   Landing page (/)
+    app/index.html               #   Wallet/home app (/app)
+    app/live/index.html          #   Streamer setup (/app/live)
+    app/session/index.html       #   Unified streamer/viewer session page (/app/session, role via ?session=)
+    how-it-works/index.html      #   Technical details page (/how-it-works)
     .env.example                 #   Frontend environment variable template
   INSTALL.md                     # Production deployment guide (nginx + systemd)
   infra/                         # Docker Compose, mint, and TURN config
@@ -300,7 +308,7 @@ satstreamr-signaling/            # Separate repository
 ## Payment Flow
 
 1. **Deposit:** The viewer funds their wallet by minting Cashu tokens against the Nutshell mint, paying a Lightning invoice from any wallet.
-2. **Pre-split:** At session start, the viewer performs a NUT-03 swap to split the wallet balance into exact-denomination chunks (one per payment interval). This avoids per-tick mint calls during streaming.
+2. **Pre-split:** At session start, the viewer performs a NUT-03 swap to split about 30 minutes of the balance into exact-denomination chunks (one per payment interval), and more as they are used. This avoids per-tick mint calls during streaming.
 3. **Send:** The payment scheduler sends one plain unlocked token per interval (~10 s) over the WebRTC data channel.
 4. **Claim:** The tutor's browser claims each received token via a NUT-03 swap against the mint, converting it to fresh unspent proofs stored in the tutor's wallet.
 5. **Acknowledge:** The tutor sends a data-channel acknowledgement back to the viewer. If no ACK arrives within the timeout, the viewer pauses the stream.

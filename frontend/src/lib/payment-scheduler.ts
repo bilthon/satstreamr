@@ -7,7 +7,7 @@
  * - Strict one-token-at-a-time: skips the next tick if a payment ack is still
  *   pending from the previous send.
  * - Retry logic: if no ack arrives within ACK_TIMEOUT_MS, resends the same
- *   encoded token. A second timeout fires onPaymentFailure and stops the loop.
+ *   encoded token. Repeated timeouts pause new spending but keep settling that token.
  * - Budget is derived from getBalance() — the wallet store is the single source
  *   of truth. No local budgetRemaining counter.
  * - State (chunkId, totalSatsPaid) is persisted via an injected onStateChange
@@ -22,6 +22,8 @@ import type { PaymentSource, PaymentTransport } from '../payments/ports.js';
 // ---------------------------------------------------------------------------
 
 export interface PaymentSchedulerOpts {
+  /** Rechecked synchronously before reserving new funds. In-flight settlement is independent. */
+  canPay?: () => boolean;
   intervalSecs: number;
   chunkSats: number;
   /** Wait before the first charge. Defaults to intervalSecs. Later charges use intervalSecs. */
@@ -65,6 +67,7 @@ export class PaymentScheduler {
 
   // Retry tracking: number of times the current chunkId has been sent
   private retryCount = 0;
+  private recovering = false;
   // The encoded token for the current in-flight chunk (reused on retry)
   private inflightEncodedToken: string | null = null;
 
@@ -84,6 +87,7 @@ export class PaymentScheduler {
     // Apply defaults for optional fields
     this.opts = {
       ...opts,
+      canPay: opts.canPay ?? (() => true),
       initialChunkId: opts.initialChunkId ?? 0,
       initialTotalSatsPaid: opts.initialTotalSatsPaid ?? 0,
       initialDelaySecs: opts.initialDelaySecs ?? opts.intervalSecs,
@@ -92,6 +96,7 @@ export class PaymentScheduler {
 
     this.chunkId = this.opts.initialChunkId;
     this.totalSatsPaid = this.opts.initialTotalSatsPaid;
+    this.inflightEncodedToken = paymentSource.getPendingPayment?.() ?? null;
 
     // Wire up incoming ack/nack handler
     this.dc.onMessage((msg) => {
@@ -99,6 +104,8 @@ export class PaymentScheduler {
         this.handleAck(msg.chunkId);
       } else if (msg.type === 'payment_nack') {
         this.handleNack(msg.chunkId, msg.reason);
+      } else if (msg.type === 'payment_pending' && msg.chunkId === this.chunkId && this.inflightEncodedToken !== null) {
+        this.reportRecovery(msg.reason);
       }
     });
   }
@@ -110,7 +117,12 @@ export class PaymentScheduler {
   start(): void {
     if (this.running) return;
     this.running = true;
-    this.scheduleNext();
+    if (this.inflightEncodedToken !== null) {
+      this.awaitingFirstTick = false;
+      void this.sendChunk(this.chunkId, this.inflightEncodedToken);
+    } else {
+      this.scheduleNext();
+    }
   }
 
   stop(): void {
@@ -154,6 +166,11 @@ export class PaymentScheduler {
 
     if (this.pending) {
       console.warn('[payment-scheduler] tick fired while payment is still pending — skipping');
+      this.scheduleNext();
+      return;
+    }
+
+    if (!this.opts.canPay()) {
       this.scheduleNext();
       return;
     }
@@ -208,31 +225,27 @@ export class PaymentScheduler {
 
     if (!this.running || !this.pending) return;
 
-    if (this.retryCount === 0) {
-      // First timeout: retry with the same encoded token.
-      this.retryCount = 1;
-      console.warn(`[payment-scheduler] no ack for chunk #${chunkId} — retrying`);
-      if (this.inflightEncodedToken !== null) {
-        await this.sendChunk(chunkId, this.inflightEncodedToken);
-      }
-    } else {
-      // Second timeout: permanent failure.
-      const reason = `No ack received for chunk #${chunkId} after retry`;
-      console.error('[payment-scheduler]', reason);
-      this.fireFailed(reason);
-    }
+    if (this.retryCount > 0) this.reportRecovery('Payment confirmation pending. Retrying the same payment.');
+    this.retryCount++;
+    if (this.inflightEncodedToken !== null) await this.sendChunk(chunkId, this.inflightEncodedToken);
   }
 
   private handleAck(ackedChunkId: number): void {
-    if (ackedChunkId !== this.chunkId) {
+    if (ackedChunkId !== this.chunkId || this.inflightEncodedToken === null) {
       console.warn(
         `[payment-scheduler] received ack for chunk #${ackedChunkId} but expected #${this.chunkId} — ignoring`,
       );
       return;
     }
 
+    try { this.paymentSource.confirmPayment?.(ackedChunkId); }
+    catch {
+      this.reportRecovery('Could not save payment confirmation. Settlement remains pending.');
+      return;
+    }
     this.clearAckTimeout();
     this.pending = false;
+    this.recovering = false;
     this.inflightEncodedToken = null;
 
     this.totalSatsPaid += this.opts.chunkSats;
@@ -266,6 +279,13 @@ export class PaymentScheduler {
 
     console.warn(`[payment-scheduler] nack for chunk #${nackedChunkId}: ${reason}`);
     this.fireFailed(`payment_nack for chunk #${nackedChunkId}: ${reason}`);
+  }
+
+  private reportRecovery(reason: string): void {
+    if (this.recovering) return;
+    this.recovering = true;
+    try { this.dc.sendMessage({ type: 'session_paused', reason }); } catch { /* The existing token remains pending. */ }
+    for (const callback of this.paymentFailureListeners) callback(reason);
   }
 
   /** Fires onBudgetExhausted listeners and stops. */

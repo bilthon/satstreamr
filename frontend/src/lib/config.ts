@@ -1,31 +1,18 @@
 /**
- * config.ts
- *
- * Shared runtime configuration helpers for satstreamr.
- *
- * Each helper follows the same pattern as getSignalingUrl() in the page
- * scripts: prefer an explicit Vite env variable (for production or custom
- * setups), and fall back to a path-based proxy so the app works on both
- * localhost and LAN without any manual configuration.
- */
-
-/**
- * Returns the Cashu mint base URL.
- *
- * Resolution order:
- *   1. VITE_MINT_URL env var — set explicitly for production or a non-default
- *      host/port.
- *   2. `${window.location.origin}/mint` — routes through the Vite dev-server
- *      proxy (path rewrite strips `/mint` before forwarding to the real mint
- *      at http://localhost:3338).  This works for both localhost and LAN
- *      devices because the returned URL is always fully qualified with the
- *      current origin.
- *
- * The cashu-ts CashuMint / CashuWallet constructors receive the full URL, so
- * both forms are valid for library construction.
+ * The Cashu mint this installation uses. The operator chooses it with VITE_MINT_URL when building,
+ * and vite.config.ts refuses to build without it. Users write it down with their recovery phrase.
+ * The development server falls back to the Vite proxy at /mint.
  */
 export function getMintUrl(): string {
   const env = import.meta.env['VITE_MINT_URL'] as string | undefined;
-  if (env) return env;
-  return `${window.location.origin}/mint`;
+  return env ? env.trim().replace(/\/+$/, '') : `${window.location.origin}/mint`;
+}
+
+/** Before 0.5, satstreamr.com reached its mint through this proxy and saved the proxy URL in wallets. */
+const LEGACY_PROXY_URL = 'https://satstreamr.com/mint';
+const LEGACY_MINT_URL = 'https://mint.cubabitcoin.org';
+
+/** Points old records at the mint itself. Other installations are unaffected. */
+export function replaceLegacyMint(text: string): string {
+  return getMintUrl() === LEGACY_MINT_URL ? text.replaceAll(LEGACY_PROXY_URL, LEGACY_MINT_URL) : text;
 }
