@@ -348,8 +348,22 @@ test('a wallet of ten thousand small proofs gets its words and moves within brow
   await viewer.getByRole('button', { name: 'Cover older sats' }).click();
   await viewer.locator('#migration-fee').waitFor({ timeout: 60_000 });
   const fee = Number((await viewer.locator('#migration-fee').innerText()).replace(/\D/g, ''));
+  await viewer.setViewportSize({ width: 390, height: 844 });
+  await viewer.evaluate(() => {
+    const seen: number[] = [];
+    Object.assign(window, { seen });
+    new MutationObserver(() => {
+      const bar = document.querySelector<HTMLProgressElement>('#migration-progress');
+      if (bar && bar.position >= 0 && seen.at(-1) !== bar.value) seen.push(bar.value);
+    }).observe(document.querySelector('#recovery')!, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
   await viewer.getByRole('button', { name: 'Exchange', exact: true }).click();
+  await expect(viewer.locator('#migration-progress')).toHaveAttribute('value', /./, { timeout: 60_000 });
+  await evidence('nut13').page(viewer, 'migration-progress-390');
   await expect(viewer.locator('#recovery-notice')).toContainText('now covered', { timeout: 120_000 });
+  const seen = await viewer.evaluate(() => (window as unknown as { seen: number[] }).seen);
+  expect(seen.length).toBeGreaterThan(8);
+  expect(seen).toEqual([...seen].sort((a, b) => a - b));
   const after = await holdings(viewer);
   expect(after.balance).toBe(before.sats - fee);
   await expect(viewer.locator('#uncovered')).toHaveCount(0);
@@ -372,7 +386,10 @@ test('sats already spent elsewhere do not block moving the rest', async ({ viewe
   await prepare(other);
   await context.close();
   await makeLegacy(viewer);
+  await viewer.setViewportSize({ width: 390, height: 844 });
   await viewer.getByRole('button', { name: 'Cover older sats' }).click();
+  await expect(viewer.locator('#migration-spent')).toContainText('32');
+  await evidence('nut13').page(viewer, 'migration-spent-390');
   await viewer.getByRole('button', { name: 'Exchange', exact: true }).click();
   await expect(viewer.locator('#recovery-notice')).toContainText('32 sats had already been spent');
   await expect(viewer.locator('#uncovered')).toHaveCount(0);
