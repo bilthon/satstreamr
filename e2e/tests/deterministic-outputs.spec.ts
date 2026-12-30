@@ -372,7 +372,10 @@ test('sats already spent elsewhere do not block moving the rest', async ({ viewe
   await prepare(other);
   await context.close();
   await makeLegacy(viewer);
+  await viewer.setViewportSize({ width: 390, height: 844 });
   await viewer.getByRole('button', { name: 'Cover older sats' }).click();
+  await expect(viewer.locator('#migration-spent')).toContainText('32');
+  await evidence('nut13').page(viewer, 'migration-spent-390');
   await viewer.getByRole('button', { name: 'Exchange', exact: true }).click();
   await expect(viewer.locator('#recovery-notice')).toContainText('32 sats had already been spent');
   await expect(viewer.locator('#uncovered')).toHaveCount(0);

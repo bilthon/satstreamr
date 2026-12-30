@@ -10,6 +10,10 @@ import { updateWallet } from './wallet-store.js';
 export interface MigrationQuote {
   amount: number;
   fee: number;
+  /** Counted in the balance, but the mint has already accepted them once. Release 0.4.1 could put them back after a lost reply. */
+  alreadySpent: number;
+  /** Part of a payment in progress, or worth less than the fee. */
+  notMoved: number;
 }
 
 // The quote already asked about every proof. Asking again would double the load on a public mint.
@@ -40,17 +44,17 @@ async function inspect() {
     const amount = proofSum(inputs) - fee;
     if (amount > 0) batches.push({ inputs, amount, fee });
   }
-  return { wallet, mintKeys, batches, spent: having('SPENT') };
+  return { wallet, mintKeys, batches, spent: having('SPENT'), total: proofSum(uncovered) };
 }
 
 export async function quoteMigration(): Promise<MigrationQuote> {
   known.clear();
   await recoverPreparation();
-  const { batches } = await inspect();
-  return {
-    amount: batches.reduce((sum, batch) => sum + batch.amount, 0),
-    fee: batches.reduce((sum, batch) => sum + batch.fee, 0),
-  };
+  const { batches, spent, total } = await inspect();
+  const amount = batches.reduce((sum, batch) => sum + batch.amount, 0);
+  const fee = batches.reduce((sum, batch) => sum + batch.fee, 0);
+  const alreadySpent = proofSum(spent);
+  return { amount, fee, alreadySpent, notMoved: total - amount - fee - alreadySpent };
 }
 
 /** Swaps older random proofs for ones the recovery phrase can restore. Safe to repeat after an interruption. */

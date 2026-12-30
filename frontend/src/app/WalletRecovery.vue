@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onUnmounted, ref, useTemplateRef } from 'vue';
 import type { WalletRecovery } from '../payments/wallet-recovery.js';
+import type { MigrationQuote } from '../lib/wallet-migration.js';
 import { formatSats } from '../lib/stream-terms.js';
 
 const props = defineProps<{ recovery: WalletRecovery }>();
@@ -9,7 +10,7 @@ onUnmounted(props.recovery.subscribe(() => { status.value = props.recovery.statu
 
 const dialog = useTemplateRef<HTMLDialogElement>('dialog');
 const view = ref<'closed' | 'words' | 'restore' | 'migrate'>('closed');
-const quote = ref<{ amount: number; fee: number }>();
+const quote = ref<MigrationQuote>();
 const shown = ref<string[]>([]);
 const words = ref('');
 const mint = ref(props.recovery.mintUrl);
@@ -114,15 +115,19 @@ async function restore() {
         <h2 id="recovery-dialog-title" style="font-size: 22px">Cover older sats</h2>
         <p class="small muted">The mint exchanges your older sats for new ones that your recovery phrase can restore. They stay in this wallet.</p>
         <div v-if="quote" class="kv">
-          <div><span>Mint fee</span><span id="migration-fee">{{ formatSats(quote.fee) }} <span class="sat">S</span></span></div>
+          <div><span>Older sats</span><span>{{ formatSats(quote.amount + quote.fee + quote.alreadySpent + quote.notMoved) }} <span class="sat">S</span></span></div>
+          <div v-if="quote.alreadySpent"><span>Already spent</span><span id="migration-spent">−{{ formatSats(quote.alreadySpent) }} <span class="sat">S</span></span></div>
+          <div v-if="quote.notMoved"><span>Cannot move yet</span><span>−{{ formatSats(quote.notMoved) }} <span class="sat">S</span></span></div>
+          <div><span>Mint fee</span><span id="migration-fee">−{{ formatSats(quote.fee) }} <span class="sat">S</span></span></div>
           <div><span>Covered after the exchange</span><span>{{ formatSats(quote.amount) }} <span class="sat">S</span></span></div>
         </div>
-        <p v-if="quote && !quote.amount" class="note neutral">These sats cannot be exchanged now. They may be part of a payment in progress, or be worth less than the fee.</p>
+        <p v-if="quote?.alreadySpent" class="note amber">The mint already accepted {{ formatSats(quote.alreadySpent) }} of these sats, so they cannot be used again. An earlier version could keep showing them after an interrupted payment. They will be removed from your balance.</p>
+        <p v-if="quote && !quote.amount && !quote.alreadySpent" class="note neutral">These sats cannot be exchanged now. They may be part of a payment in progress, or be worth less than the fee.</p>
         <p class="small muted" role="status">{{ busy ? (quote ? 'Exchanging with the mint. Keep this tab open.' : 'Checking the fee with the mint…') : '' }}</p>
         <p v-if="error" class="error-text" role="alert">{{ error }}</p>
         <div class="row gap-10">
           <button type="button" class="btn btn-ghost" :disabled="busy" @click="close">Cancel</button>
-          <button v-if="quote?.amount" type="button" class="btn btn-primary grow" :disabled="busy" @click="migrate">Exchange</button>
+          <button v-if="quote?.amount || quote?.alreadySpent" type="button" class="btn btn-primary grow" :disabled="busy" @click="migrate">{{ quote.amount ? 'Exchange' : 'Update balance' }}</button>
           <button v-else-if="error" type="button" class="btn btn-primary grow" :disabled="busy" @click="checkFee">Try again</button>
         </div>
       </template>
