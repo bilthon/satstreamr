@@ -84,9 +84,10 @@ export const cashuHomeWallet: HomeWallet = {
     const balance = getBalance();
     if (balance < total) {
       const suggested = balance - quote.fee_reserve - quote.inputFee;
-      return suggested > 0
-        ? status(`Balance too low for this invoice. Try requesting ~${suggested} sats instead.`, 'warning')
-        : status('Balance too low to cover fees.', 'error');
+      const message = suggested > 0
+        ? `Balance too low for this invoice and its fees. Request ${suggested} sats or less.`
+        : 'Balance too low to cover fees.';
+      return { ...status(message, 'error'), balanceTooLow: true };
     }
     try {
       onProgress(status('Paying…', 'info'));

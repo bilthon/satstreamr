@@ -69,6 +69,7 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
     withdrawInvoice: '',
     withdrawBusy: false,
     withdrawStatus: null as WalletStatus | null,
+    withdrawRejected: null as { invoice: string; balance: number } | null,
     estimate: null as WithdrawalEstimate | null,
     amountCopied: false,
   });
@@ -362,6 +363,7 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
   async function openWithdraw(): Promise<void> {
     state.withdrawInvoice = '';
     state.withdrawStatus = null;
+    state.withdrawRejected = null;
     state.estimate = null;
     state.amountCopied = false;
 
@@ -389,11 +391,23 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
 
     state.withdrawInvoice = '';
     state.withdrawStatus = null;
+    state.withdrawRejected = null;
     state.estimate = null;
   }
 
+  // Retrying the same invoice helps only after the balance grows.
+  const withdrawBlocked = computed(() => state.withdrawRejected !== null
+    && state.withdrawInvoice.trim() === state.withdrawRejected.invoice
+    && state.wallet.balance <= state.withdrawRejected.balance);
+
+  // An error describes the invoice that was tried, not the next one.
+  function withdrawInvoiceInputChanged(): void {
+    if (!state.withdrawBusy) state.withdrawStatus = null;
+    state.withdrawRejected = null;
+  }
+
   async function payInvoice(): Promise<void> {
-    if (state.withdrawBusy) {
+    if (state.withdrawBusy || withdrawBlocked.value) {
       return;
     }
 
@@ -428,6 +442,7 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
 
       if (current()) {
         state.withdrawStatus = result;
+        if (result.balanceTooLow) state.withdrawRejected = { invoice, balance: state.wallet.balance };
         if (result.variant === 'success') {
           state.withdrawInvoice = '';
         }
@@ -698,6 +713,8 @@ export function useHome(wallet: HomeWallet, navigate: (url: string) => void, sea
     generateInvoice,
     copy,
     payInvoice,
+    withdrawBlocked,
+    withdrawInvoiceInputChanged,
 
     openConfirm,
     closeConfirm,

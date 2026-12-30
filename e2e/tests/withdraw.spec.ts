@@ -8,8 +8,8 @@ test.use({ trace: 'off' });
 const customer = ['exec', 'satstreamr-verify-lnd-customer', 'lncli', '--network=regtest'];
 
 // Keep withdrawal-specific node operations local to this flow.
-async function createInvoice() {
-  const output = await run('docker', [...customer, 'addinvoice', '--amt', '100']);
+async function createInvoice(amount = 100) {
+  const output = await run('docker', [...customer, 'addinvoice', '--amt', String(amount)]);
   const invoice = JSON.parse(output) as { payment_request: string; r_hash: string };
   expect(invoice.payment_request).toMatch(/^lnbcrt[0-9a-z]+$/);
   expect(invoice.r_hash).toMatch(/^[0-9a-f]{64}$/);
@@ -125,4 +125,26 @@ test('viewer withdraws 100 sats to a settled regtest Lightning invoice', async (
   expect(after).toBeLessThan(before);
   expect(after).toBeGreaterThanOrEqual(0);
   await proof.text('balance.txt', `URL: ${viewer.url()}\nBefore: ${before} S\nAfter settlement: ${after} S\n`);
+});
+
+test('an invoice above the balance shows an error and cannot be retried until it changes', async ({ viewer }) => {
+  await viewer.setViewportSize({ width: 390, height: 844 });
+  await fundViewer(viewer, 100);
+  await viewer.locator('#wallet-btn').click();
+  await viewer.getByRole('button', { name: 'Withdraw', exact: true }).click();
+  const field = viewer.getByLabel('Paste a Lightning invoice');
+  const pay = viewer.locator('#withdraw-pay-btn');
+  await field.fill((await createInvoice(100)).payment_request);
+  await pay.click();
+  const error = viewer.locator('#wd-err');
+  await expect(error).toContainText('Balance too low');
+  await expect(error).toHaveCSS('color', 'rgb(255, 138, 138)');
+  await expect(pay).toBeDisabled();
+  await evidence('withdraw').page(viewer, 'too-low-390');
+  const suggested = Number((await error.innerText()).match(/Request (\d+) sats/)![1]);
+  await field.fill((await createInvoice(suggested)).payment_request);
+  await expect(error).toBeHidden();
+  await expect(pay).toBeEnabled();
+  await pay.click();
+  await expect(viewer.locator('#wd-done')).toContainText('Payment sent!');
 });

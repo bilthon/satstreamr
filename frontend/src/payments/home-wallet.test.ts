@@ -146,7 +146,7 @@ describe('home Cashu application contract', () => {
   it('does not select proofs when quote fails or balance cannot cover fees', async () => {
     vi.mocked(store.getBalance).mockReturnValue(12);
     expect(await cashuHomeWallet.withdraw('lnbc-test', vi.fn())).toEqual({
-      variant: 'warning', message: 'Balance too low for this invoice. Try requesting ~9 sats instead.',
+      variant: 'error', balanceTooLow: true, message: 'Balance too low for this invoice and its fees. Request 9 sats or less.',
     });
     vi.mocked(cashu.getMeltQuote).mockRejectedValue(new Error('offline'));
     expect((await cashuHomeWallet.withdraw('lnbc-test', vi.fn())).message).toBe('Failed to get withdrawal quote.');
