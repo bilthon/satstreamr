@@ -165,3 +165,6 @@ export type OutboundMessage =
 
 // Union of all messages the client may send or receive
 export type SignalingMessage = InboundMessage | OutboundMessage;
+
+/** The server relays `sdp` untouched. An answer repeats the id of its offer. Older clients omit it. */
+export type NegotiationDescription = RTCSessionDescriptionInit & { offerId?: string };

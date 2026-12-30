@@ -1,4 +1,5 @@
 import type { DataChannel } from '../lib/data-channel.js';
+import type { NegotiationDescription } from '../types/signaling.js';
 import type { ViewerStatusMessage } from '../types/data-channel.js';
 import type { SendingSession } from '../payments/session-payments.js';
 import { InsufficientFundsError } from '../payments/ports.js';
@@ -409,7 +410,7 @@ export function useViewer(room: RoomContext): RoomActions {
     }
   }
 
-  async function handleOffer(offer: RTCSessionDescriptionInit, generation: number): Promise<void> {
+  async function handleOffer({ offerId, ...offer }: NegotiationDescription, generation: number): Promise<void> {
     const current = () => active() && generation === offerGeneration;
     if (sessionId === null) {
       ui.showError('Offer received but no sessionId');
@@ -433,7 +434,7 @@ export function useViewer(room: RoomContext): RoomActions {
     try {
       const answer = await peer.handleOffer(offer, localStream);
       if (!current()) return;
-      client.send({ type: 'answer', sessionId, sdp: answer });
+      client.send({ type: 'answer', sessionId, sdp: { type: answer.type, sdp: answer.sdp, ...(offerId !== undefined ? { offerId } : {}) } });
       ui.setStatus('answer sent -- waiting for ICE…');
       state.exitVisible = true;
     } catch (error) {
@@ -561,7 +562,7 @@ export function useViewer(room: RoomContext): RoomActions {
         // Swap synchronously so the tutor's trickled candidates reach the new peer.
         if (tutorOfferArrived) renewPeer();
         tutorOfferArrived = true;
-        void handleOffer(message.sdp as RTCSessionDescriptionInit, ++offerGeneration);
+        void handleOffer(message.sdp as NegotiationDescription, ++offerGeneration);
         break;
       case 'ice_candidate':
         void peer.addIceCandidate(message.candidate as RTCIceCandidateInit);

@@ -449,7 +449,7 @@ it('reacquires tutor media and renegotiates after session_rejoined', async () =>
   await flush();
   expect(h.peer.initMedia).toHaveBeenCalledOnce();
   expect(h.peer.createOffer).toHaveBeenCalledWith(h.stream);
-  expect(h.send).toHaveBeenCalledWith({ type: 'offer', sessionId: 'saved', sdp: { type: 'offer', sdp: 'fake' } });
+  expect(h.send).toHaveBeenCalledWith({ type: 'offer', sessionId: 'saved', sdp: { type: 'offer', sdp: 'fake', offerId: expect.any(String) } });
   expect(el('rate-config').style.display).toBe('none');
   expect(el('exit-session-btn').style.display).toBe('inline-block');
 });
@@ -1043,6 +1043,26 @@ it('answers a renegotiated tutor offer on a fresh peer', async () => {
   expect(second?.useIceServers).toHaveBeenCalledWith(turnServers);
   expect(second?.addIceCandidate).toHaveBeenCalledWith(remoteSrflx);
   expect(h.send.mock.calls.filter(([msg]) => msg.type === 'answer')).toHaveLength(2);
+});
+
+it('applies an answer only to the offer it belongs to when two offers cross', async () => {
+  saveSession({ sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'tutor-token', role: 'tutor', chunkCount: 0, totalSatsPaid: 0 });
+  const h = harness('', 20, { distinctPeers: true });
+  h.connect();
+  h.message({ type: 'session_rejoined', sessionId: 'saved', peerId: 'tutor-slot', rejoinToken: 'tutor-token', bufferedCount: 0 });
+  await flush();
+  h.message({ type: 'viewer_joined', viewerId: 'viewer' });
+  await flush();
+  const ids = h.send.mock.calls.filter(([msg]) => msg.type === 'offer').map(([msg]) => msg.sdp.offerId);
+  expect(new Set(ids).size).toBe(2);
+  const answer = (offerId?: string) => h.message({ type: 'answer', sessionId: 'saved', sdp: { type: 'answer', sdp: offerId ?? 'older client', offerId } });
+  answer(ids[0]);
+  for (const peer of h.peers) expect(peer.handleAnswer).not.toHaveBeenCalled();
+  answer(ids[1]);
+  const current = h.peers.at(-1)!;
+  expect(current.handleAnswer).toHaveBeenCalledExactlyOnceWith({ type: 'answer', sdp: ids[1] });
+  answer();
+  expect(current.handleAnswer).toHaveBeenCalledTimes(2);
 });
 
 it('ignores late channel, ICE and track events from a replaced peer', async () => {

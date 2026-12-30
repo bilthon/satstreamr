@@ -1,3 +1,4 @@
+import type { NegotiationDescription } from '../types/signaling.js';
 import type { CashOut, CashOutQuote } from '../payments/session-payments.js';
 import type { DataChannel } from '../lib/data-channel.js';
 import { saveSession, loadSession, updateSession, clearSession, loadStreamTerms, clearStreamTerms } from '../lib/session-storage.js';
@@ -243,6 +244,8 @@ export function useTutor(room: RoomContext): RoomActions {
     });
   }
 
+  let offerId: string | undefined;
+
   function setupPeer(): void {
     const owner = peer;
     wireSharedPeerHandlers(peer, () => state.sessionId, client, ui.setStatus, room.remoteVideo(), ice => {
@@ -333,7 +336,8 @@ export function useTutor(room: RoomContext): RoomActions {
       ui.setDcStatus('connecting…');
       const offer = await owner.createOffer(localStream);
       if (!active() || owner !== peer) return;
-      client.send({ type: 'offer', sessionId: state.sessionId, sdp: offer });
+      offerId = crypto.randomUUID();
+      client.send({ type: 'offer', sessionId: state.sessionId, sdp: { type: offer.type, sdp: offer.sdp, offerId } });
       ui.setStatus('offer sent -- waiting for answer…');
     } catch (error) {
       if (active() && owner === peer) ui.showError(`Failed to create offer: ${error instanceof Error ? error.message : String(error)}`);
@@ -491,7 +495,12 @@ export function useTutor(room: RoomContext): RoomActions {
         void viewerJoined();
         break;
       case 'answer':
-        void peer.handleAnswer(message.sdp as RTCSessionDescriptionInit);
+        {
+          // Two offers can cross when both sides reconnect. Applying the first answer to the
+          // second offer leaves the connection stuck, because its real answer is then refused.
+          const { offerId: answered, ...answer } = message.sdp as NegotiationDescription;
+          if (answered === undefined || answered === offerId) void peer.handleAnswer(answer);
+        }
         break;
       case 'ice_candidate':
         void peer.addIceCandidate(message.candidate as RTCIceCandidateInit);
