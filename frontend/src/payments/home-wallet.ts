@@ -20,6 +20,8 @@ export interface WithdrawalEstimate {
 export interface WalletStatus {
   message: string;
   variant: 'info' | 'success' | 'error' | 'warning';
+  /** The same invoice cannot succeed until the balance grows. Other failures may be retried. */
+  balanceTooLow?: true;
 }
 
 export interface StreamPayment {

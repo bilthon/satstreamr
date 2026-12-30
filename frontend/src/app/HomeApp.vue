@@ -33,6 +33,8 @@ const {
   generateInvoice,
   copy,
   payInvoice,
+  withdrawBlocked,
+  withdrawInvoiceInputChanged,
 
   openConfirm,
   closeConfirm,
@@ -227,16 +229,16 @@ watchEffect(() => {
       <div class="well stack gap-10" id="wd" :hidden="h.walletPanel !== 'withdraw'">
         <div class="stack gap-10" id="wd-form" :hidden="h.withdrawStatus?.variant === 'success'">
           <label for="withdraw-invoice-input" class="small muted">Paste a Lightning invoice</label>
-          <input class="input" id="withdraw-invoice-input" ref="withdrawInvoiceInput" type="text" placeholder="lnbc..." style="background: var(--surface)" v-model="h.withdrawInvoice" />
-          <span class="tiny muted">You can withdraw about {{ formatSats(Math.max(0, h.estimate?.maxAmount ?? 0)) }} <span class="sat">S</span> after mint and routing fees.</span>
+          <input class="input" id="withdraw-invoice-input" ref="withdrawInvoiceInput" type="text" placeholder="lnbc..." style="background: var(--surface)" v-model="h.withdrawInvoice" :aria-invalid="withdrawBlocked" aria-describedby="wd-err" @input="withdrawInvoiceInputChanged" />
+          <span v-if="!withdrawBlocked" class="tiny muted">You can withdraw about {{ formatSats(Math.max(0, h.estimate?.maxAmount ?? 0)) }} <span class="sat">S</span> after mint and routing fees.</span>
           <p
             class="tiny"
-            :class="h.withdrawStatus?.variant === 'error' ? 'error-text' : 'muted'"
+            :class="h.withdrawStatus?.variant === 'error' || h.withdrawStatus?.variant === 'warning' ? 'error-text' : 'muted'"
             id="wd-err"
             role="alert"
             :hidden="!h.withdrawStatus || h.withdrawStatus.variant === 'success'"
           >{{ h.withdrawStatus?.message }}</p>
-          <button type="button" class="btn btn-primary btn-sm" id="withdraw-pay-btn" :disabled="h.withdrawBusy || !!h.wallet.pendingWithdrawal" @click="payInvoice">{{ h.withdrawBusy ? 'Paying…' : 'Pay invoice' }}</button>
+          <button type="button" class="btn btn-primary btn-sm" id="withdraw-pay-btn" :disabled="h.withdrawBusy || withdrawBlocked || !!h.wallet.pendingWithdrawal" @click="payInvoice">{{ h.withdrawBusy ? 'Paying…' : 'Pay invoice' }}</button>
         </div>
         <div class="stack gap-10" id="wd-done" :hidden="h.withdrawStatus?.variant !== 'success'">
           <p class="ok-text row center gap-8" style="font-size: 15px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg><span>{{ h.withdrawStatus?.message }}</span></p>

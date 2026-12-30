@@ -360,6 +360,26 @@ it('copies the deposit invoice and clears its timer on unmount', async () => {
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it('blocks only an invoice the balance cannot cover, until the invoice or the balance changes', async () => {
+  const pay = () => control<HTMLButtonElement>('withdraw-pay-btn');
+  mount();
+  await click('wallet-btn'); await click('wallet-withdraw-btn');
+  vi.mocked(wallet.withdraw).mockResolvedValue({ message: 'Failed to get withdrawal quote.', variant: 'error' });
+  await input('withdraw-invoice-input', 'lnbc-big'); await click('withdraw-pay-btn');
+  expect(pay().disabled).toBe(false);
+  vi.mocked(wallet.withdraw).mockResolvedValue({ message: 'Balance too low', variant: 'error', balanceTooLow: true });
+  await click('withdraw-pay-btn');
+  expect(pay().disabled).toBe(true);
+  expect(control('wd-err').classList.contains('error-text')).toBe(true);
+  await input('withdraw-invoice-input', 'lnbc-small');
+  expect(pay().disabled).toBe(false);
+  expect(visible('wd-err')).toBe(false);
+  await input('withdraw-invoice-input', 'lnbc-big'); await click('withdraw-pay-btn');
+  expect(pay().disabled).toBe(true);
+  balance += 500; notify(snapshot()); await flush();
+  expect(pay().disabled).toBe(false);
+});
+
 it('ignores a withdrawal estimate that resolves after reopening the panel', async () => {
   let finish!: (value: { maxAmount: number; balance: number; inputFee: number; lightningBuffer: number }) => void;
   vi.mocked(wallet.estimateWithdrawal).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
