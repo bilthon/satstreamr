@@ -56,7 +56,7 @@ Run `cd e2e && npx playwright test tests/deterministic-outputs.spec.ts -g 'older
 
 ## Production mint
 
-`MINT_URL` in [config.ts](../frontend/src/lib/config.ts) is `https://mint.cubabitcoin.org`. Earlier releases reached the same mint (same public key) through `https://satstreamr.com/mint`. Saved records, sessions and tokens using that URL are treated as the same mint. The direct URL keeps recovery independent of satstreamr.com.
+The operator sets the mint with `VITE_MINT_URL` when building. There is no default. satstreamr.com uses `https://mint.cubabitcoin.org`. Its earlier releases reached the same mint (same public key) through `https://satstreamr.com/mint`, so builds for that mint treat saved records, sessions and tokens with the old URL as their own. The direct URL keeps recovery independent of satstreamr.com.
 
 Checked read-only: Nutshell 0.22.1, NUT-07 and NUT-09 supported, cross-origin requests allowed, and both sat keysets use the `00` format tested here. Regtest runs Nutshell 0.19.2. **Issuing and restoring real funds on the production mint has not been tested.**
 

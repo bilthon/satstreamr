@@ -42,7 +42,7 @@ Browser evidence is under `.verify-evidence/`, including mobile and desktop scre
 With the isolated verification stack running:
 
 ```sh
-cd frontend && npm run build && npm test
+cd frontend && VITE_MINT_URL=http://127.0.0.1:13338 npm run build && npm test
 cd ../e2e && npm test
 ```
 

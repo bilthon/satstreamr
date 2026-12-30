@@ -1,11 +1,12 @@
 /// <reference types="vitest" />
-import { defineConfig, type Connect } from 'vite'
+import { defineConfig, loadEnv, type Connect } from 'vite'
 import { execSync } from 'child_process'
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import { fileURLToPath } from 'url'
 import basicSsl from '@vitejs/plugin-basic-ssl'
 import vue from '@vitejs/plugin-vue'
+import { requireMintUrl } from './src/build-config'
 import { buildStampLabel, injectBuildStamp, resolveBuildStamp } from './src/build-stamp'
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url))
@@ -45,6 +46,15 @@ export default defineConfig({
   },
   plugins: [
     vue(),
+    {
+      name: 'satstreamr-require-mint',
+      apply: 'build',
+      config(_, { mode }) {
+        const env = loadEnv(mode, __dirname, 'VITE_')
+        console.log(`[satstreamr] mint: ${requireMintUrl(env.VITE_MINT_URL)}`)
+        console.log(`[satstreamr] signaling: ${env.VITE_SIGNALING_URL || '/ws on the same host'}`)
+      },
+    },
     {
       name: 'satstreamr-page-routes',
       configureServer(server) { server.middlewares.use(routePages) },

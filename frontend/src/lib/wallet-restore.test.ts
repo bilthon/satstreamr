@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { generateMnemonic, validateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { MINT_URL } from './config.js';
 import { readWalletJournal } from './payment-journal.js';
 import { restoreWallet } from './wallet-restore.js';
 import { confirmWordsSaved, ensureSeed, recoveryWords, uncoveredProofs } from './wallet-seed.js';
@@ -80,6 +79,8 @@ it('adds words to a wallet that nearly fills browser storage', () => {
 });
 
 it('moves records saved under the old proxy URL to the mint itself', () => {
+  const MINT_URL = 'https://mint.cubabitcoin.org';
+  vi.stubEnv('VITE_MINT_URL', MINT_URL);
   storage.set(key, JSON.stringify({ ...legacy,
     deposits: [{ mint: 'https://satstreamr.com/mint', quote: 'q', amount: 8, plan: null }],
     receipts: { '["https://satstreamr.com/mint","abc123",0]': { kind: 'credited', token: 't', amount: 1 } } }));
