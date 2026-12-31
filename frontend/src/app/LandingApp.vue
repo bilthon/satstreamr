@@ -159,9 +159,10 @@ function countOpen(from: string): void {
 
   <section class="container stack gap-10 small muted" id="privacy" style="max-width: 760px; padding-block: 0 48px">
     <h2 style="font-size: 18px; color: var(--ink)">What we measure</h2>
-    <p>We keep two separate counts. Neither one tells us who you are, and they are not linked to each other.</p>
-    <p><strong>Visits to this page.</strong> We count visits and clicks here and on the technical page, without cookies. To avoid counting you twice, our own Umami server combines your IP address and browser type into an anonymous code. It does not save the IP address. This counter never runs inside the app.</p>
+    <p>We keep two separate counts to learn how Satstreamr is used and improve it. Neither one tells us who you are, and they are not linked to each other.</p>
+    <p><strong>Visits to this page.</strong> We count visits and clicks here and on the technical page, without cookies. To avoid counting you twice, our own Umami server combines your IP address and browser type into an anonymous code. It does not save the IP address, but it does keep your approximate location and device type. This counter never runs inside the app.</p>
     <p><strong>Finished streams.</strong> When a stream ends, we count it with its approximate length, its price settings, whether a viewer connected and how it ended. We do not record who took part, their IP addresses, the invite link or any payments in this count.</p>
+    <p>Satstreamr is open source, so you can also <a href="https://github.com/bilthon/satstreamr/blob/main/INSTALL.md" target="_blank" rel="noopener">run your own copy</a>.</p>
   </section>
 
   <footer class="site-footer">
