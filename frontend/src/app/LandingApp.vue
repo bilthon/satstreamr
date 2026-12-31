@@ -11,6 +11,10 @@ function clock(secs: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+// Counts the click only if the operator added Umami to this page. Never delays the link.
+function countOpen(from: string): void {
+  try { void window.umami?.track('open-app', { from }); } catch { /* A lost count is fine. */ }
+}
 </script>
 
 <template>
@@ -24,7 +28,7 @@ function clock(secs: number): string {
       <a class="hide-sm" href="#uses">Use cases</a>
       <a class="hide-sm" href="#cashu">Cashu</a>
       <a class="hide-sm ext" href="https://github.com/bilthon/satstreamr" target="_blank" rel="noopener">GitHub</a>
-      <a class="btn btn-outline btn-sm" href="/app">Open app</a>
+      <a class="btn btn-outline btn-sm" href="/app" @click="countOpen('header')">Open app</a>
     </nav>
   </header>
 
@@ -39,8 +43,8 @@ function clock(secs: number): string {
       <h1 class="h1">Get paid for every minute you're live.</h1>
       <p class="lead" style="max-width: 520px">Stream your camera or screen straight to a viewer's browser. They pay a few sats every few seconds. When the payments stop, so does the stream.</p>
       <div class="row gap-14">
-        <a class="btn btn-primary btn-lg" href="/app/live">Start streaming</a>
-        <a class="btn btn-ghost btn-lg" href="/app#join-card">I have an invite link</a>
+        <a class="btn btn-primary btn-lg" href="/app/live" @click="countOpen('start-streaming')">Start streaming</a>
+        <a class="btn btn-ghost btn-lg" href="/app#join-card" @click="countOpen('invite')">I have an invite link</a>
       </div>
       <p class="small muted">No account. No KYC. Open source.</p>
     </div>
@@ -145,13 +149,19 @@ function clock(secs: number): string {
       <h2 style="font-size: clamp(30px, 7vw, 40px); letter-spacing: -0.02em">Ready to go live?</h2>
       <p class="muted" style="font-size: 18px; max-width: 520px">Set your rate, share the link and watch the sats come in.</p>
       <div class="row gap-14" style="justify-content: center">
-        <a class="btn btn-primary btn-lg" href="/app">Open Satstreamr</a>
+        <a class="btn btn-primary btn-lg" href="/app" @click="countOpen('footer')">Open Satstreamr</a>
         <a class="btn btn-ghost btn-lg" href="#how">How it works</a>
       </div>
     </div>
   </section>
 
   </main>
+
+  <section class="container stack gap-10 small muted" id="privacy" style="max-width: 760px; padding-block: 0 48px">
+    <h2 style="font-size: 18px; color: var(--ink)">What we measure</h2>
+    <p>This page and the technical page count visits and clicks with Umami, which we host ourselves. It sets no cookies and estimates unique visitors from data such as IP address and browser. The app loads no analytics.</p>
+    <p>When a stream ends, our server may count it: roughly how long it lasted, its price settings, whether a viewer connected and how it ended. That count has no session ID, IP address, invite link or payment amount.</p>
+  </section>
 
   <footer class="site-footer">
     <div class="container inner">
@@ -160,6 +170,7 @@ function clock(secs: number): string {
       <div class="links">
         <a href="#how">How it works</a>
         <a href="/how-it-works">Technical details</a>
+        <a href="#privacy">Privacy</a>
         <a class="ext" href="https://github.com/bilthon/satstreamr" target="_blank" rel="noopener">GitHub</a>
         <a class="ext" href="https://njump.me/npub1qqqqqzwwsdha2f5fvel4gtj02rgnw9syyuv4hqywg8unucgc9e3qxsll4h" target="_blank" rel="noopener">Nostr</a>
         <a href="mailto:satstreamr.ouqux@aleeas.com">Email</a>
