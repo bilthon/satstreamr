@@ -205,6 +205,36 @@ npm run build
 pm2 restart satstreamr-signaling
 ```
 
+### Visit statistics (optional)
+
+Load analytics only on the landing and technical pages, never under `/app`: any script there can read
+wallets and recovery phrases. The landing page shares the app's storage, so pin the script with
+`integrity`. If your Umami changes, the browser refuses the script until you update the hash.
+
+```bash
+echo "sha384-$(curl -s https://umami.example.com/script.js | openssl dgst -sha384 -binary | base64)"
+```
+
+Replace `location /` with these blocks:
+
+```nginx
+    location = / {
+        if ($arg_join) { return 302 /app/?$args; }   # keep old invite links out of the statistics
+        try_files /index.html =404;
+        sub_filter '</head>' '<script defer src="https://umami.example.com/script.js" data-website-id="WEBSITE_ID" integrity="sha384-HASH" crossorigin="anonymous"></script></head>';
+    }
+    location = /how-it-works/ {
+        try_files /how-it-works/index.html =404;
+        sub_filter '</head>' '<script defer src="https://umami.example.com/script.js" data-website-id="WEBSITE_ID" integrity="sha384-HASH" crossorigin="anonymous"></script></head>';
+    }
+    location / {
+        try_files $uri $uri/ =404;
+    }
+```
+
+The landing page then counts `open-app` clicks. For session statistics see the signaling server's README.
+Edit the "What we measure" text in `frontend/src/app/LandingApp.vue` if you measure something else.
+
 ## 5. TURN server (optional but recommended)
 
 WebRTC peer connections may fail behind symmetric NATs without a TURN
