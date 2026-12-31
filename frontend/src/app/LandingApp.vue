@@ -159,8 +159,9 @@ function countOpen(from: string): void {
 
   <section class="container stack gap-10 small muted" id="privacy" style="max-width: 760px; padding-block: 0 48px">
     <h2 style="font-size: 18px; color: var(--ink)">What we measure</h2>
-    <p>This page and the technical page count visits and clicks with Umami, which we host ourselves. It sets no cookies and estimates unique visitors from data such as IP address and browser. The app loads no analytics.</p>
-    <p>When a stream ends, our server may count it: roughly how long it lasted, its price settings, whether a viewer connected and how it ended. That count has no session ID, IP address, invite link or payment amount.</p>
+    <p>We keep two separate counts. Neither one tells us who you are, and they are not linked to each other.</p>
+    <p><strong>Visits to this page.</strong> We count visits and clicks here and on the technical page, without cookies. To avoid counting you twice, our own Umami server combines your IP address and browser type into an anonymous code. It does not save the IP address. This counter never runs inside the app.</p>
+    <p><strong>Finished streams.</strong> When a stream ends, we count it with its approximate length, its price settings, whether a viewer connected and how it ended. We do not record who took part, their IP addresses, the invite link or any payments in this count.</p>
   </section>
 
   <footer class="site-footer">
