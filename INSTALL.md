@@ -36,7 +36,7 @@ it holds your users' funds, so there is no default and the build stops without i
 ```bash
 sudo git clone https://github.com/bilthon/satstreamr.git /opt/satstreamr
 cd /opt/satstreamr/frontend
-npm ci
+npm ci --include=dev
 
 # Signaling is proxied through nginx at /ws, so only the mint is needed.
 VITE_MINT_URL=https://mint.example.com npm run build
@@ -65,44 +65,34 @@ The built files land in `/opt/satstreamr/frontend/dist/`.
 
 ## 2. Deploy the signaling server
 
-The signaling server lives in a separate repository.
+The signaling server lives in a separate repository and runs under PM2 as a normal user.
 
 ```bash
-sudo git clone https://github.com/bilthon/satstreamr-signaling.git /opt/satstreamr-signaling
-cd /opt/satstreamr-signaling/signaling
-npm ci
+sudo mkdir -p /opt/satstreamr-signaling && sudo chown "$USER" /opt/satstreamr-signaling
+git clone https://github.com/bilthon/satstreamr-signaling.git /opt/satstreamr-signaling
+cd /opt/satstreamr-signaling
+npm ci --include=dev   # the build needs tsc, which production npm settings omit
 npm run build
+cp .env.example .env   # then set HOST, PORT, TURN_HOST and TURN_SHARED_SECRET
+npm install -g pm2
+pm2 start ecosystem.config.js
+pm2 startup            # run the sudo command it prints
+pm2 save
 ```
 
-Run it as a systemd service:
+Run exactly one instance. Sessions live in its memory, so a restart ends streams in progress.
+
+**Upgrading from the `signaling/` layout.** Older checkouts ran from `/opt/satstreamr-signaling/signaling`. After pulling, build in the repository root, copy `signaling/.env` there, disable any old systemd unit so it cannot take port 8080 at boot, and recreate the PM2 process:
 
 ```bash
-sudo tee /etc/systemd/system/satstreamr-signaling.service > /dev/null <<'EOF'
-[Unit]
-Description=Satstreamr Signaling Server
-After=network.target
-
-[Service]
-Type=simple
-User=www-data
-WorkingDirectory=/opt/satstreamr-signaling/signaling
-ExecStart=/usr/bin/node dist/server.js
-Environment=PORT=8080
-Restart=on-failure
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-sudo systemctl daemon-reload
-sudo systemctl enable --now satstreamr-signaling
+sudo systemctl disable --now satstreamr-signaling
+pm2 delete satstreamr-signaling && pm2 start ecosystem.config.js && pm2 save
 ```
 
 Verify it's listening:
 
 ```bash
-sudo systemctl status satstreamr-signaling
+pm2 describe satstreamr-signaling
 curl -i --no-buffer \
   --header "Connection: Upgrade" \
   --header "Upgrade: websocket" \
@@ -195,23 +185,55 @@ sudo systemctl reload nginx
 
 ## 4. Updating
 
-To deploy a new version, pull and rebuild on the server:
+To deploy a new version, pull and rebuild on the server. Do not run `npm audit fix` there: it changes
+the lockfile and blocks the next pull. `npm ci` may report issues in development tools; `npm audit --omit=dev`
+shows the ones that affect the running service.
 
 ```bash
 # Frontend
 cd /opt/satstreamr/frontend
-git pull
-npm ci
+git pull --ff-only
+npm ci --include=dev
 VITE_MINT_URL=https://mint.example.com npm run build   # the same mint as before
 # nginx serves the dist/ directory — no reload needed.
 
 # Signaling
-cd /opt/satstreamr-signaling/signaling
-git pull
-npm ci
+cd /opt/satstreamr-signaling
+git pull --ff-only
+npm ci --include=dev
 npm run build
-sudo systemctl restart satstreamr-signaling
+pm2 restart satstreamr-signaling
 ```
+
+### Visit statistics (optional)
+
+Load analytics only on the landing and technical pages, never under `/app`: any script there can read
+wallets and recovery phrases. The landing page shares the app's storage, so pin the script with
+`integrity`. If your Umami changes, the browser refuses the script until you update the hash.
+
+```bash
+echo "sha384-$(curl -s https://umami.example.com/script.js | openssl dgst -sha384 -binary | base64)"
+```
+
+Replace `location /` with these blocks:
+
+```nginx
+    location = / {
+        if ($arg_join) { return 302 /app/?$args; }   # keep old invite links out of the statistics
+        try_files /index.html =404;
+        sub_filter '</head>' '<script defer src="https://umami.example.com/script.js" data-website-id="WEBSITE_ID" integrity="sha384-HASH" crossorigin="anonymous"></script></head>';
+    }
+    location = /how-it-works/ {
+        try_files /how-it-works/index.html =404;
+        sub_filter '</head>' '<script defer src="https://umami.example.com/script.js" data-website-id="WEBSITE_ID" integrity="sha384-HASH" crossorigin="anonymous"></script></head>';
+    }
+    location / {
+        try_files $uri $uri/ =404;
+    }
+```
+
+The landing page then counts `open-app` clicks. For session statistics see the signaling server's README.
+Edit the "What we measure" text in `frontend/src/app/LandingApp.vue` if you measure something else.
 
 ## 5. TURN server (optional but recommended)
 
